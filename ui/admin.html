@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>The Roastery Ops Console — The Token Roast</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=2" />
   <style>
     .admin-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .admin-table th, .admin-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
@@ -47,7 +47,7 @@
       </form>
     </section>
 
-    <div id="ops-root" class="hidden" style="display:flex;flex-direction:column;gap:20px;">
+    <div id="ops-root" class="ops-stack hidden">
       <!-- Health & Activity KPIs -->
       <section class="admin-kpis">
         <div class="kpi"><div class="kpi-label">API / RoastLock</div><div id="m-health" class="kpi-value ok">—</div></div>
