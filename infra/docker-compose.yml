@@ -1,0 +1,227 @@
+name: tokenroast
+
+networks:
+  roast_edge:
+    driver: bridge
+  roast_internal:
+    driver: bridge
+    internal: true  # Zero outbound internet or LAN/Tailscale routing for DB, Valkey, and RoastLock ML
+
+volumes:
+  pg_data:
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: roast-tunnel
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 384m
+    cpus: 0.50
+    command: tunnel --no-autoupdate --metrics 127.0.0.1:2000 run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - roast_edge
+    depends_on:
+      roast-api:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  roast-api:
+    build:
+      context: ../api
+      dockerfile: Dockerfile
+    image: tokenroast/roast-api:v1
+    container_name: roast-api
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 768m
+    cpus: 1.00
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgres://roast_app:${POSTGRES_APP_PASSWORD}@roast-postgres:5432/tokenroast?sslmode=disable
+      VALKEY_URL: redis://roast-valkey:6379/0
+      ROASTLOCK_URL: http://roastlock-ml:8090
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.thetokenroast.com}
+      RATE_LIMIT_BACKEND: memory
+      RATE_LIMIT_MAX_BUCKETS: "100000"
+      SPECTATOR_CACHE_HEADER: "public, max-age=2, stale-while-revalidate=5"
+      SSE_HEARTBEAT_SEC: "25"
+      MAX_BODY_BYTES: "65536"
+      BACKROOM_MAX_BYTES: "2097152"
+      LOG_RAW_BODIES: "false"
+      POW_DIFFICULTY_BITS: ${POW_DIFFICULTY_BITS:-16}
+    networks:
+      - roast_edge
+      - roast_internal
+    depends_on:
+      roast-postgres:
+        condition: service_healthy
+      roast-valkey:
+        condition: service_healthy
+      roastlock-ml:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "/app/dist/healthcheck.js"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  roastlock-ml:
+    build:
+      context: ../roastlock
+      dockerfile: Dockerfile
+    image: tokenroast/roastlock-ml:v1
+    container_name: roastlock-ml
+    restart: unless-stopped
+    user: "10002:10002"
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2560m
+    cpus: 1.50
+    environment:
+      PORT: "8090"
+      MODEL_DIR: /models
+      FASTEMBED_CACHE_PATH: /models
+      HF_HUB_OFFLINE: "1"
+      EMBEDDING_MODEL: BAAI/bge-small-en-v1.5
+      EMBEDDING_DIM: "384"
+      SPACY_MODEL: en_core_web_md
+      OMP_NUM_THREADS: ${OMP_NUM_THREADS:-2}
+      ORT_INTRA_OP_NUM_THREADS: ${ORT_INTRA_OP_NUM_THREADS:-2}
+      ORT_INTER_OP_NUM_THREADS: ${ORT_INTER_OP_NUM_THREADS:-1}
+      TOKENIZERS_PARALLELISM: "false"
+      MAX_CONCURRENT_SCANS: ${MAX_CONCURRENT_SCANS:-4}
+      QUEUE_TIMEOUT_MS: ${QUEUE_TIMEOUT_MS:-250}
+    networks:
+      - roast_internal
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/readyz', timeout=2)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  roast-postgres:
+    image: pgvector/pgvector:pg17
+    container_name: roast-postgres
+    restart: unless-stopped
+    user: "999:999"
+    read_only: true
+    shm_size: 128mb
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+      - /var/run/postgresql:size=16m,uid=999,gid=999,mode=0775
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 0.50
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./02-set-password.sh:/docker-entrypoint-initdb.d/02-set-password.sh:ro
+    environment:
+      POSTGRES_DB: tokenroast
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      APP_USER_PASSWORD: ${POSTGRES_APP_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - max_connections=35
+      - -c
+      - log_statement=none
+    networks:
+      - roast_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tokenroast"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "25m"
+        max-file: "3"
+
+  roast-valkey:
+    image: valkey/valkey:9.2-alpine
+    container_name: roast-valkey
+    restart: unless-stopped
+    user: "999:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 384m
+    cpus: 0.25
+    command:
+      - valkey-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+      - --loglevel
+      - warning
+    networks:
+      - roast_internal
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"

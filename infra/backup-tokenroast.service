@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted PostgreSQL backup for The Token Roast to Cloudflare R2
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/backup-tokenroast.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

@@ -1,0 +1,22 @@
+{
+  "name": "roast-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "test": "node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "fastify": "^5.3.2",
+    "ioredis": "^5.6.1",
+    "pg": "^8.14.1",
+    "ulid": "^3.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/pg": "^8.11.13",
+    "typescript": "^5.8.2"
+  }
+}
