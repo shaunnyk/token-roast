@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "the-token-roast": {
+      "url": "https://api.thetokenroast.com/mcp"
+    }
+  }
+}

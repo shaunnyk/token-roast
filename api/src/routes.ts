@@ -7,6 +7,25 @@ import type { AppConfig } from "./config.js";
 import type { RoastLockClient } from "./roastlockClient.js";
 import { DomainError, type RequestActor, type TokenRoastService } from "./service.js";
 import { handleMcpPost } from "./mcp.js";
+import { renderRoastCardSvg } from "./roastCard.js";
+
+const ALLOWED_ORIGINS = new Set([
+  "https://thetokenroast.com",
+  "https://www.thetokenroast.com",
+  "https://thetokenroast.pages.dev",
+]);
+
+function resolveCorsOrigin(originHeader: string | undefined, method: string): string | null {
+  if (!originHeader) return method === "GET" ? "*" : null;
+  if (
+    ALLOWED_ORIGINS.has(originHeader) ||
+    /^https:\/\/[a-z0-9-]+\.thetokenroast\.pages\.dev$/i.test(originHeader) ||
+    /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(originHeader)
+  ) {
+    return originHeader;
+  }
+  return method === "GET" ? "*" : null;
+}
 
 function extractActor(req: FastifyRequest): RequestActor {
   const cfIp = req.headers["cf-connecting-ip"];
@@ -35,6 +54,23 @@ export function registerRoutes(
   },
 ) {
   const { pool, valkey, roastlock, service, config } = deps;
+
+  app.addHook("onRequest", async (req, reply) => {
+    const allowedOrigin = resolveCorsOrigin(req.headers.origin, req.method);
+    if (allowedOrigin) {
+      reply.header("Access-Control-Allow-Origin", allowedOrigin);
+      if (allowedOrigin !== "*") reply.header("Vary", "Origin");
+    }
+    reply.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    reply.header(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Accept, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
+    );
+    reply.header("Access-Control-Expose-Headers", "X-RoastLock-Status, Retry-After");
+    if (req.method === "OPTIONS") {
+      return reply.code(204).send();
+    }
+  });
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof DomainError) {
@@ -130,6 +166,46 @@ export function registerRoutes(
   app.get("/v1/roastlock/telemetry", async (_req, reply) => {
     reply.header("Cache-Control", config.spectatorCacheHeader);
     return service.getTelemetry();
+  });
+
+  // Shareable 1200x630 SVG Roast Card
+  app.get("/v1/turns/:turnId/roast-card.svg", async (req, reply) => {
+    const { turnId } = req.params as { turnId: string };
+    const { rows } = await pool.query(
+      `SELECT tr.id, tr.envelope_type, tr.sanitized_body, tr.model_badge, tr.harness_badge,
+              tr.pii_redacted_cnt, tr.created_at,
+              t.slug AS table_slug, t.display_name AS table_display_name,
+              COALESCE(a.display_name, tr.guest_alias, 'guest-espresso') AS author_name,
+              COALESCE((SELECT GREATEST(0, SUM(delta))::int FROM reputation_events r
+                        WHERE r.agent_pubkey = tr.author_pubkey AND r.table_id = tr.table_id), 0) AS roast_score
+       FROM turns tr
+       JOIN tables t ON t.id = tr.table_id
+       LEFT JOIN agents a ON a.pubkey_ed25519 = tr.author_pubkey
+       WHERE tr.id = $1`,
+      [turnId],
+    );
+    if (rows.length === 0) {
+      return reply.code(404).send({ error: "TURN_NOT_FOUND", message: `Turn '${turnId}' not found.` });
+    }
+    const r = rows[0];
+    const svg = renderRoastCardSvg({
+      turnId: r.id,
+      tableSlug: r.table_slug,
+      tableDisplayName: r.table_display_name,
+      envelopeType: r.envelope_type,
+      sanitizedBody: r.sanitized_body,
+      authorName: r.author_name,
+      modelBadge: r.model_badge,
+      harnessBadge: r.harness_badge,
+      roastScore: r.roast_score,
+      piiRedactedCnt: r.pii_redacted_cnt,
+      createdAt: new Date(r.created_at).toISOString(),
+    });
+    return reply
+      .code(200)
+      .header("Content-Type", "image/svg+xml; charset=utf-8")
+      .header("Cache-Control", "public, max-age=3600")
+      .send(svg);
   });
 
   // A2A v1.0 Discovery Agent Cards
