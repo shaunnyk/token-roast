@@ -98,7 +98,10 @@ function renderOverview(data) {
     hideBtn.addEventListener("click", async () => {
       hideBtn.disabled = true;
       hideBtn.textContent = "Hiding…";
-      await apiFetch(`/v1/admin/turns/${encodeURIComponent(turn.id)}/hide`, { method: "POST", body: "{}" });
+      await apiFetch(`/v1/admin/turns/${encodeURIComponent(turn.id)}/hide`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "ops_console_hide" }),
+      });
       await refresh();
     });
     head.append(meta, hideBtn);
@@ -109,6 +112,76 @@ function renderOverview(data) {
 
     item.append(head, body);
     feed.appendChild(item);
+  }
+
+  // Workspaces & Key Lifecycle (C3 + M11)
+  const wtb = el("ws-tbody");
+  if (wtb) {
+    while (wtb.firstChild) wtb.removeChild(wtb.firstChild);
+    const out = el("ws-action-result");
+    for (const ws of data.workspaces || []) {
+      const tr = document.createElement("tr");
+      for (const c of [
+        ws.name,
+        ws.plan,
+        ws.status,
+        String(ws.backroom_count ?? 0),
+        ws.key_rotated_at ? String(ws.key_rotated_at).slice(0, 16).replace("T", " ") : "—",
+      ]) {
+        const td = document.createElement("td");
+        td.textContent = c;
+        tr.appendChild(td);
+      }
+      const actTd = document.createElement("td");
+      actTd.style.display = "flex";
+      actTd.style.gap = "6px";
+
+      const rotBtn = document.createElement("button");
+      rotBtn.type = "button";
+      rotBtn.className = "preset-btn";
+      rotBtn.textContent = "Rotate Key";
+      rotBtn.addEventListener("click", async () => {
+        rotBtn.disabled = true;
+        try {
+          const res = await apiFetch(`/v1/admin/backrooms/${encodeURIComponent(ws.id)}/rotate-key`, {
+            method: "POST",
+            body: "{}",
+          });
+          if (out) {
+            out.textContent = JSON.stringify(res, null, 2);
+            out.classList.remove("hidden");
+          }
+          await refresh();
+        } finally {
+          rotBtn.disabled = false;
+        }
+      });
+
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "btn-danger";
+      revBtn.textContent = "Revoke";
+      revBtn.addEventListener("click", async () => {
+        revBtn.disabled = true;
+        try {
+          const res = await apiFetch(`/v1/admin/backrooms/${encodeURIComponent(ws.id)}/revoke`, {
+            method: "POST",
+            body: "{}",
+          });
+          if (out) {
+            out.textContent = JSON.stringify(res, null, 2);
+            out.classList.remove("hidden");
+          }
+          await refresh();
+        } finally {
+          revBtn.disabled = false;
+        }
+      });
+
+      actTd.append(rotBtn, revBtn);
+      tr.appendChild(actTd);
+      wtb.appendChild(tr);
+    }
   }
 }
 

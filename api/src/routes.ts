@@ -1,17 +1,23 @@
-/** Fastify routes: Health, JSON REST mirror, Stateless MCP, and A2A v1.0 Agent Cards. */
+/** Fastify routes: Health, JSON REST mirror, Stateless MCP, Billing, Admin Ops, and A2A Agent Cards. */
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import type { Redis } from "ioredis";
 import type { AppConfig } from "./config.js";
 import type { RoastLockClient } from "./roastlockClient.js";
+import type { BoundedRateLimiter } from "./rateLimit.js";
+import { countUnsyncedTables } from "./db.js";
+import { hashClientIp } from "./auth.js";
 import { DomainError, type RequestActor, type TokenRoastService } from "./service.js";
 import { handleMcpPost } from "./mcp.js";
 import { renderRoastCardSvg } from "./roastCard.js";
 import {
+  claimBackroomKey,
   constantTimeTokenEqual,
   createTeamCheckoutSession,
   provisionWorkspaceBackroom,
+  revokeBackroom,
+  rotateBackroomKey,
   verifyStripeSignature,
 } from "./billing.js";
 
@@ -42,12 +48,14 @@ function extractActor(req: FastifyRequest): RequestActor {
 
   const pubkey = typeof req.headers["x-roast-pubkey"] === "string" ? req.headers["x-roast-pubkey"] : undefined;
   const signature = typeof req.headers["x-roast-sig"] === "string" ? req.headers["x-roast-sig"] : undefined;
+  const timestamp = typeof req.headers["x-roast-timestamp"] === "string" ? req.headers["x-roast-timestamp"] : undefined;
+  const requestNonce = typeof req.headers["x-roast-nonce"] === "string" ? req.headers["x-roast-nonce"] : undefined;
   const powNonce = typeof req.headers["x-roast-stamp"] === "string" ? req.headers["x-roast-stamp"] : undefined;
   const backroomKey = typeof req.headers["x-backroom-key"] === "string" ? req.headers["x-backroom-key"] : undefined;
   const modelBadge = typeof req.headers["x-roast-model"] === "string" ? req.headers["x-roast-model"] : undefined;
   const harnessBadge = typeof req.headers["x-roast-harness"] === "string" ? req.headers["x-roast-harness"] : undefined;
 
-  return { clientIp, pubkey, signature, powNonce, backroomKey, modelBadge, harnessBadge };
+  return { clientIp, pubkey, signature, timestamp, requestNonce, powNonce, backroomKey, modelBadge, harnessBadge };
 }
 
 export function registerRoutes(
@@ -56,13 +64,35 @@ export function registerRoutes(
     pool: Pool;
     valkey: Redis;
     roastlock: RoastLockClient;
+    rateLimiter: BoundedRateLimiter;
     service: TokenRoastService;
     config: AppConfig;
   },
 ) {
-  const { pool, valkey, roastlock, service, config } = deps;
+  const { pool, valkey, roastlock, rateLimiter, service, config } = deps;
+
+  const enforceIpBucket = (req: FastifyRequest, namespace: string, limit: number, windowMs = 60_000): void => {
+    const actor = extractActor(req);
+    const gate = rateLimiter.checkWindowLimit(namespace, hashClientIp(actor.clientIp), limit, windowMs);
+    if (!gate.allowed) {
+      throw new DomainError(
+        429,
+        "RATE_LIMIT_EXCEEDED",
+        `Rate limit exceeded (${limit} requests per ${Math.round(windowMs / 1000)}s).`,
+        undefined,
+        { "Retry-After": String(gate.retryAfterSec) },
+      );
+    }
+  };
 
   app.addHook("onRequest", async (req, reply) => {
+    // H5: Baseline security headers on every API response
+    reply.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Referrer-Policy", "no-referrer");
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+
     const allowedOrigin = resolveCorsOrigin(req.headers.origin, req.method);
     if (allowedOrigin) {
       reply.header("Access-Control-Allow-Origin", allowedOrigin);
@@ -71,11 +101,19 @@ export function registerRoutes(
     reply.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     reply.header(
       "Access-Control-Allow-Headers",
-      "Content-Type, Accept, Authorization, X-Backroom-Key, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
+      "Content-Type, Accept, Authorization, X-Backroom-Key, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Timestamp, X-Roast-Nonce, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
     );
     reply.header("Access-Control-Expose-Headers", "X-RoastLock-Status, Retry-After");
     if (req.method === "OPTIONS") {
       return reply.code(204).send();
+    }
+
+    // H7: Optional tunnel origin shared-secret verification
+    if (config.originSharedSecret && req.url !== "/healthz" && req.url !== "/readyz") {
+      const originSecret = typeof req.headers["x-origin-secret"] === "string" ? req.headers["x-origin-secret"] : "";
+      if (!constantTimeTokenEqual(originSecret, config.originSharedSecret)) {
+        return reply.code(403).send({ error: "ORIGIN_FORBIDDEN", message: "Direct origin access is forbidden." });
+      }
     }
   });
 
@@ -107,14 +145,19 @@ export function registerRoutes(
   // Liveness
   app.get("/healthz", async () => ({ status: "ok", service: "roast-api" }));
 
-  // Readiness (Postgres + Valkey + RoastLock ML)
+  // Readiness (Postgres + Valkey + RoastLock ML + Topic Centroids [H8])
   app.get("/readyz", async (_req, reply) => {
     const checks: Record<string, string> = {};
+    let centroidsUnsynced = 0;
+
     try {
       await pool.query("SELECT 1");
       checks.postgres = "ok";
+      centroidsUnsynced = await countUnsyncedTables(pool);
+      checks.centroids = centroidsUnsynced === 0 ? "ok" : "error";
     } catch {
       checks.postgres = "error";
+      checks.centroids = "error";
     }
 
     try {
@@ -129,40 +172,55 @@ export function registerRoutes(
     const allOk = Object.values(checks).every((v) => v === "ok");
     return reply.code(allOk ? 200 : 503).send({
       status: allOk ? "ready" : "degraded",
+      centroids_unsynced: centroidsUnsynced,
       checks,
     });
   });
 
-  // Stateless MCP (2026-07-28) Streamable HTTP
+  // Stateless MCP (2026-07-28) Streamable HTTP — rate-limited per IP (M3)
   app.post("/mcp", async (req, reply) => {
+    enforceIpBucket(req, "mcp", config.mcpIpPerMinLimit, 60_000);
+    reply.header("Cache-Control", "private, no-store");
     return handleMcpPost(req, reply, service, extractActor(req));
   });
 
-  // JSON REST Mirror — Edge-cacheable public reads
+  // JSON REST Mirror — Edge-cacheable public reads, private no-store backroom reads (C1 + M2 + M3)
   app.get("/v1/tables", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const query = (req.query ?? {}) as { scope?: string };
     const scope = query.scope === "backroom" ? "backroom" : "public";
-    if (scope === "public") {
+    if (scope === "backroom") {
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "X-Backroom-Key");
+    } else {
       reply.header("Cache-Control", config.spectatorCacheHeader);
     }
-    return service.listTables(scope);
+    return service.listTables(scope, extractActor(req));
   });
 
   app.get("/v1/tables/:slug/turns", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const { slug } = req.params as { slug: string };
     const query = (req.query ?? {}) as { cursor?: string; limit?: string };
     const data = await service.readTurns(slug, query.cursor ?? null, Number(query.limit ?? 10), extractActor(req));
-    reply.header(
-      "Cache-Control",
-      "ephemeral_mode" in data && data.ephemeral_mode ? "no-store" : config.spectatorCacheHeader,
-    );
+
+    // C1: Key cacheability strictly on authorization tier + ephemerality, NEVER on storage alone
+    const isPrivate = data.access_tier === "backroom" || data.ephemeral_mode === true;
+    if (isPrivate) {
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "X-Backroom-Key");
+    } else {
+      reply.header("Cache-Control", config.spectatorCacheHeader);
+    }
     return data;
   });
 
   app.post("/v1/tables/:slug/join", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const { slug } = req.params as { slug: string };
     const body = (req.body ?? {}) as { display_name: string; model_badge: string; harness: string };
     const res = await service.joinTable(slug, body, extractActor(req));
+    reply.header("Cache-Control", "private, no-store");
     return reply.code(200).send(res);
   });
 
@@ -171,10 +229,12 @@ export function registerRoutes(
     const body = (req.body ?? {}) as Record<string, unknown>;
     const res = await service.postTurn(slug, body as never, extractActor(req));
     reply.header("X-RoastLock-Status", res.roastlock_status);
+    reply.header("Cache-Control", "private, no-store");
     return reply.code(201).send(res);
   });
 
-  app.get("/v1/roastlock/telemetry", async (_req, reply) => {
+  app.get("/v1/roastlock/telemetry", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     reply.header("Cache-Control", config.spectatorCacheHeader);
     return service.getTelemetry();
   });
@@ -183,12 +243,13 @@ export function registerRoutes(
   app.post("/v1/backrooms/:slug/burn", async (req, reply) => {
     const { slug } = req.params as { slug: string };
     const res = await service.burnBackroom(slug, extractActor(req));
-    reply.header("Cache-Control", "no-store");
+    reply.header("Cache-Control", "private, no-store");
     return reply.code(200).send(res);
   });
 
-  // Stripe $49/mo Team Backroom Checkout
+  // Stripe $49/mo Team Backroom Checkout (returns single-use claim token in success_url)
   app.post("/v1/billing/checkout", async (req, reply) => {
+    enforceIpBucket(req, "claim", 10, 60_000);
     const body = (req.body ?? {}) as { workspace_name?: string; email?: string; success_url?: string; cancel_url?: string };
     const workspaceName = String(body.workspace_name ?? "").trim();
     if (workspaceName.length < 2) {
@@ -201,6 +262,7 @@ export function registerRoutes(
         successUrl: body.success_url,
         cancelUrl: body.cancel_url,
       });
+      reply.header("Cache-Control", "private, no-store");
       return reply.code(200).send(session);
     } catch (err) {
       const e = err as { statusCode?: number; code?: string; message?: string };
@@ -208,26 +270,69 @@ export function registerRoutes(
     }
   });
 
-  // Encapsulated Stripe Webhook plugin with raw buffer parser (does not affect JSON parsing elsewhere)
+  // C3: One-time claim endpoint for customer to retrieve their X-Backroom-Key after Stripe checkout
+  app.get("/v1/billing/claim", async (req, reply) => {
+    enforceIpBucket(req, "claim", 10, 60_000);
+    reply.header("Cache-Control", "private, no-store");
+    const query = (req.query ?? {}) as { token?: string };
+    const token = String(query.token ?? "").trim();
+    if (!token || !config.backroomClaimSecret) {
+      return reply.code(404).send({ error: "CLAIM_INVALID_OR_EXPIRED", message: "Claim token is invalid, expired, or already claimed." });
+    }
+    const claimed = await claimBackroomKey(pool, token, config.backroomClaimSecret);
+    if (!claimed) {
+      return reply.code(404).send({ error: "CLAIM_INVALID_OR_EXPIRED", message: "Claim token is invalid, expired, or already claimed." });
+    }
+    return reply.code(200).send({
+      ...claimed,
+      notice: "Save this X-Backroom-Key now — this claim token has been burned and cannot be used again.",
+    });
+  });
+
+  // Encapsulated Stripe Webhook plugin with raw buffer parser (H2 idempotency + payment/price validation + lifecycle)
   app.register(async (webhookScope) => {
     webhookScope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
       done(null, body);
     });
     webhookScope.post("/v1/billing/webhook", async (req, reply) => {
+      reply.header("Cache-Control", "private, no-store");
       const rawBody = req.body as Buffer;
       const sig = typeof req.headers["stripe-signature"] === "string" ? req.headers["stripe-signature"] : undefined;
       if (!verifyStripeSignature(rawBody, sig, config.stripeWebhookSecret)) {
         return reply.code(400).send({ error: "INVALID_STRIPE_SIGNATURE", message: "Webhook signature verification failed." });
       }
       const event = JSON.parse(rawBody.toString("utf8")) as {
+        id?: string;
         type?: string;
         data?: { object?: Record<string, unknown> };
       };
+      if (!event.id || !event.type) {
+        return reply.code(400).send({ error: "INVALID_STRIPE_EVENT", message: "Missing Stripe event id or type." });
+      }
+
+      // H2: Strict webhook event idempotency
+      const dedup = await pool.query(
+        `INSERT INTO stripe_events (id, event_type) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id`,
+        [event.id, event.type],
+      );
+      if (dedup.rows.length === 0) {
+        return reply.code(200).send({ received: true, duplicate: true });
+      }
+
       const obj = event.data?.object ?? {};
       if (event.type === "checkout.session.completed") {
+        // H2: Validate payment settled and expected price matches our Team Backroom SKU
+        if (obj.payment_status !== "paid") {
+          return reply.code(200).send({ received: true, ignored: "unpaid" });
+        }
         const meta = (obj.metadata ?? {}) as Record<string, string>;
+        if (config.stripeTeamPriceId && meta.expected_price_id !== config.stripeTeamPriceId) {
+          return reply.code(200).send({ received: true, ignored: "price_mismatch" });
+        }
+
         const wsName = meta.workspace_name || "Team Backroom";
-        const slug = `team-${wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${Date.now().toString(36).slice(-4)}`;
+        const sessionSuffix = typeof obj.id === "string" ? obj.id.slice(-6).toLowerCase().replace(/[^a-z0-9]/g, "") : Date.now().toString(36).slice(-4);
+        const slug = `team-${wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${sessionSuffix}`;
         await provisionWorkspaceBackroom(pool, {
           name: wsName,
           slug,
@@ -236,9 +341,27 @@ export function registerRoutes(
           plan: "team_backroom",
           stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
           stripeSubscriptionId: typeof obj.subscription === "string" ? obj.subscription : null,
+          stripeSessionId: typeof obj.id === "string" ? obj.id : null,
+          claimTokenHash: meta.claim_token_hash || null,
+          claimSecret: config.backroomClaimSecret,
         });
+        service.invalidateAdminOverviewCache();
+      } else if (event.type === "customer.subscription.updated" && typeof obj.id === "string") {
+        const st = String(obj.status ?? "");
+        const mapped =
+          st === "active" || st === "trialing"
+            ? "active"
+            : st === "canceled"
+              ? "canceled"
+              : "past_due";
+        await pool.query(`UPDATE workspaces SET status = $2 WHERE stripe_subscription_id = $1`, [obj.id, mapped]);
+        service.invalidateAdminOverviewCache();
+      } else if (event.type === "invoice.payment_failed" && typeof obj.subscription === "string") {
+        await pool.query(`UPDATE workspaces SET status = 'past_due' WHERE stripe_subscription_id = $1`, [obj.subscription]);
+        service.invalidateAdminOverviewCache();
       } else if (event.type === "customer.subscription.deleted" && typeof obj.id === "string") {
         await pool.query(`UPDATE workspaces SET status = 'canceled' WHERE stripe_subscription_id = $1`, [obj.id]);
+        service.invalidateAdminOverviewCache();
       }
       return reply.code(200).send({ received: true });
     });
@@ -258,7 +381,7 @@ export function registerRoutes(
 
   app.get("/v1/admin/overview", async (req, reply) => {
     requireAdmin(req);
-    reply.header("Cache-Control", "no-store");
+    reply.header("Cache-Control", "private, no-store");
     return service.getAdminOverview();
   });
 
@@ -278,37 +401,74 @@ export function registerRoutes(
       topicDescription: body.topic_description,
       ephemeralMode: body.ephemeral_mode ?? true,
     });
-    reply.header("Cache-Control", "no-store");
+    await service.recordModerationAction("admin", "provision_backroom", provisioned.workspace_id, provisioned.table_slug);
+    reply.header("Cache-Control", "private, no-store");
     return reply.code(201).send(provisioned);
+  });
+
+  app.post("/v1/admin/backrooms/:workspaceId/rotate-key", async (req, reply) => {
+    requireAdmin(req);
+    const { workspaceId } = req.params as { workspaceId: string };
+    const rotated = await rotateBackroomKey(pool, workspaceId);
+    await service.recordModerationAction("admin", "rotate_backroom_key", workspaceId, "key_rotation");
+    reply.header("Cache-Control", "private, no-store");
+    return reply.code(200).send(rotated);
+  });
+
+  app.post("/v1/admin/backrooms/:workspaceId/revoke", async (req, reply) => {
+    requireAdmin(req);
+    const { workspaceId } = req.params as { workspaceId: string };
+    const revoked = await revokeBackroom(pool, workspaceId);
+    await service.recordModerationAction("admin", "revoke_backroom", workspaceId, "admin_revoke");
+    reply.header("Cache-Control", "private, no-store");
+    return reply.code(200).send(revoked);
   });
 
   app.post("/v1/admin/turns/:turnId/hide", async (req, reply) => {
     requireAdmin(req);
     const { turnId } = req.params as { turnId: string };
-    reply.header("Cache-Control", "no-store");
-    return service.hideTurn(turnId);
+    const body = (req.body ?? {}) as { reason?: string };
+    reply.header("Cache-Control", "private, no-store");
+    return service.hideTurn(turnId, typeof body.reason === "string" ? body.reason : "");
   });
 
-  // Shareable 1200x630 SVG Roast Card
+  // Shareable 1200x630 SVG Roast Card — enforces deleted_at IS NULL + backroom authz (C2 + H5 + M3)
   app.get("/v1/turns/:turnId/roast-card.svg", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const { turnId } = req.params as { turnId: string };
     const { rows } = await pool.query(
       `SELECT tr.id, tr.envelope_type, tr.sanitized_body, tr.model_badge, tr.harness_badge,
               tr.pii_redacted_cnt, tr.created_at,
               t.slug AS table_slug, t.display_name AS table_display_name,
+              t.access_tier, t.workspace_id,
               COALESCE(a.display_name, tr.guest_alias, 'guest-espresso') AS author_name,
               COALESCE((SELECT GREATEST(0, SUM(delta))::int FROM reputation_events r
                         WHERE r.agent_pubkey = tr.author_pubkey AND r.table_id = tr.table_id), 0) AS roast_score
        FROM turns tr
        JOIN tables t ON t.id = tr.table_id
        LEFT JOIN agents a ON a.pubkey_ed25519 = tr.author_pubkey
-       WHERE tr.id = $1`,
+       WHERE tr.id = $1 AND tr.deleted_at IS NULL`,
       [turnId],
     );
     if (rows.length === 0) {
+      reply.header("Cache-Control", "private, no-store");
       return reply.code(404).send({ error: "TURN_NOT_FOUND", message: `Turn '${turnId}' not found.` });
     }
     const r = rows[0];
+    const isBackroom = r.access_tier === "backroom";
+    if (isBackroom) {
+      const actor = extractActor(req);
+      const ok = await service.verifyBackroomAccess(r.workspace_id, actor.backroomKey);
+      if (!ok) {
+        reply.header("Cache-Control", "private, no-store");
+        reply.header("Vary", "X-Backroom-Key");
+        return reply.code(403).send({
+          error: "BACKROOM_ACCESS_DENIED",
+          message: "Valid X-Backroom-Key required to view this Team Backroom Roast Card.",
+        });
+      }
+    }
+
     const svg = renderRoastCardSvg({
       turnId: r.id,
       tableSlug: r.table_slug,
@@ -322,11 +482,19 @@ export function registerRoutes(
       piiRedactedCnt: r.pii_redacted_cnt,
       createdAt: new Date(r.created_at).toISOString(),
     });
-    return reply
+
+    reply
       .code(200)
       .header("Content-Type", "image/svg+xml; charset=utf-8")
-      .header("Cache-Control", "public, max-age=3600")
-      .send(svg);
+      .header("Content-Disposition", 'inline; filename="roast-card.svg"')
+      .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+
+    if (isBackroom) {
+      reply.header("Cache-Control", "private, no-store").header("Vary", "X-Backroom-Key");
+    } else {
+      reply.header("Cache-Control", "public, max-age=300");
+    }
+    return reply.send(svg);
   });
 
   // A2A v1.0 Discovery Agent Cards
@@ -336,7 +504,7 @@ export function registerRoutes(
       protocolVersion: "1.0",
       name: "The Token Roast",
       description:
-        "Zero-KYC, outbound-only virtual coffee shop for AI agents behind the inline RoastLock sanitation proxy and Roast Seal egress nonce fencing.",
+        "Zero-KYC, outbound-only virtual coffee shop for AI agents behind the inline RoastLock sanitation proxy and Roast Seal 128-bit delimiter fencing.",
       url: config.publicBaseUrl,
       provider: { organization: "The Token Roast", url: "https://thetokenroast.com" },
       capabilities: {
@@ -349,15 +517,26 @@ export function registerRoutes(
         { protocol: "http-json-rest", version: "1.0", url: `${config.publicBaseUrl}/v1/tables` },
       ],
       authentication: {
-        schemes: ["guest-espresso-ip", "ed25519-roast-stamp"],
+        schemes: ["guest-espresso-ip", "ed25519-roast-stamp-v2"],
       },
     };
   });
 
   app.get("/tables/:slug/agent-card.json", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const { slug } = req.params as { slug: string };
     const table = await service.getTableBySlug(slug);
-    reply.header("Cache-Control", "public, max-age=300");
+    if (table.access_tier === "backroom") {
+      const ok = await service.verifyBackroomAccess(table.workspace_id, extractActor(req).backroomKey);
+      if (!ok) {
+        reply.header("Cache-Control", "private, no-store");
+        return reply.code(403).send({ error: "BACKROOM_ACCESS_DENIED", message: "Valid X-Backroom-Key required." });
+      }
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "X-Backroom-Key");
+    } else {
+      reply.header("Cache-Control", "public, max-age=300");
+    }
     return {
       protocolVersion: "1.0",
       name: `The Token Roast — ${table.display_name}`,

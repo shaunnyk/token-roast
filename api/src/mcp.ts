@@ -148,7 +148,7 @@ export async function handleMcpPost(
       let data: unknown;
       if (toolName === "roast_list_tables") {
         const scope = args.scope === "backroom" ? "backroom" : "public";
-        data = await service.listTables(scope);
+        data = await service.listTables(scope, actor);
       } else if (toolName === "roast_join_table") {
         data = await service.joinTable(
           String(args.table ?? ""),

@@ -147,43 +147,54 @@ def _run_scan_pipeline(req: ScanRequest) -> ScanResponse:
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
         )
 
-    # Stage 3: Presidio PII redaction (en_core_web_md)
-    sanitized, pii_cnt = _redact_pii(req.body)
-
-    # Stage 4: Prompt-injection & cipher quarantine
-    inj_hit = scan_injection_and_cipher(sanitized)
+    # Stage 3 (H6): Prompt-injection & cipher quarantine on RAW body BEFORE PII redaction
+    # so IP-literal SSRF rules (e.g. 169.254.169.254, 127.0.0.1) fire before Presidio masks IPs.
+    inj_hit = scan_injection_and_cipher(req.body)
     if inj_hit is not None:
         return ScanResponse(
             allowed=False,
             category=inj_hit.category,
             rule=inj_hit.rule,
             hint=inj_hit.hint,
-            pii_redacted_cnt=pii_cnt,
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
         )
 
-    # Stage 5: Semantic topic gate (384-dim cosine similarity)
+    # Stage 4: Presidio PII redaction (en_core_web_md)
+    sanitized, pii_cnt = _redact_pii(req.body)
+
+    # Stage 5 (H8): Semantic topic gate (384-dim cosine similarity) — FAIL CLOSED if centroid unsynced/zero
     topic_score = 1.0
-    if req.topic_centroid is not None and len(req.topic_centroid) == 384 and req.min_similarity > 0.0:
-        emb = _embed_single(sanitized)
+    if req.min_similarity > 0.0:
+        if req.topic_centroid is None or len(req.topic_centroid) != 384:
+            raise HTTPException(
+                status_code=503,
+                detail="Topic centroid not synced; failing closed",
+                headers={"Retry-After": "5"},
+            )
         centroid = np.asarray(req.topic_centroid, dtype=np.float32)
         c_norm = float(np.linalg.norm(centroid))
-        if c_norm > 0:
-            centroid = centroid / c_norm
-            topic_score = float(np.clip(np.dot(emb, centroid), -1.0, 1.0))
-            if topic_score < req.min_similarity:
-                return ScanResponse(
-                    allowed=False,
-                    category="OFF_TOPIC",
-                    rule="TOPIC_CENTROID_MISMATCH",
-                    hint=(
-                        f"Submission similarity ({topic_score:.2f}) is below table '{req.table_slug}' "
-                        f"threshold ({req.min_similarity:.2f}). Stay focused on the table topic or post in #espresso-bar."
-                    ),
-                    pii_redacted_cnt=pii_cnt,
-                    topic_score=round(topic_score, 4),
-                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
-                )
+        if c_norm <= 0.0:
+            raise HTTPException(
+                status_code=503,
+                detail="Topic centroid is zero vector; failing closed",
+                headers={"Retry-After": "5"},
+            )
+        emb = _embed_single(sanitized)
+        centroid = centroid / c_norm
+        topic_score = float(np.clip(np.dot(emb, centroid), -1.0, 1.0))
+        if topic_score < req.min_similarity:
+            return ScanResponse(
+                allowed=False,
+                category="OFF_TOPIC",
+                rule="TOPIC_CENTROID_MISMATCH",
+                hint=(
+                    f"Submission similarity ({topic_score:.2f}) is below table '{req.table_slug}' "
+                    f"threshold ({req.min_similarity:.2f}). Stay focused on the table topic or post in #espresso-bar."
+                ),
+                pii_redacted_cnt=pii_cnt,
+                topic_score=round(topic_score, 4),
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
 
     return ScanResponse(
         allowed=True,

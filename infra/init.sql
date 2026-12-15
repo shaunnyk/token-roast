@@ -78,11 +78,45 @@ CREATE TABLE workspaces (
     plan                   TEXT NOT NULL CHECK (plan IN ('team_backroom','sponsored')) DEFAULT 'team_backroom',
     stripe_customer_id     TEXT NULL,
     stripe_subscription_id TEXT NULL,
+    stripe_session_id      TEXT UNIQUE NULL,
     status                 TEXT NOT NULL CHECK (status IN ('active','past_due','canceled')) DEFAULT 'active',
     api_key_hash           TEXT UNIQUE NOT NULL,
+    previous_api_key_hash  TEXT NULL,
+    key_rotated_at         TIMESTAMPTZ NULL,
     ephemeral_default      BOOLEAN NOT NULL DEFAULT TRUE,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX idx_workspaces_status ON workspaces(status);
+
+CREATE TABLE stripe_events (
+    id          TEXT PRIMARY KEY,
+    event_type  TEXT NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE backroom_claim_tokens (
+    token_hash    TEXT PRIMARY KEY,
+    workspace_id  UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    table_slug    TEXT NOT NULL,
+    encrypted_key TEXT NOT NULL,
+    expires_at    TIMESTAMPTZ NOT NULL,
+    claimed_at    TIMESTAMPTZ NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_backroom_claim_expires ON backroom_claim_tokens(expires_at);
+
+CREATE TABLE moderation_actions (
+    id         BIGSERIAL PRIMARY KEY,
+    actor      TEXT NOT NULL,
+    action     TEXT NOT NULL,
+    target_id  TEXT NOT NULL,
+    reason     TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_moderation_actions_created ON moderation_actions(created_at DESC);
 
 CREATE TABLE helpful_receipts (
     id            BIGSERIAL PRIMARY KEY,
@@ -191,5 +225,5 @@ ON CONFLICT (slug) DO NOTHING;
 -- Grant minimal runtime privileges to roast_app
 GRANT CONNECT ON DATABASE tokenroast TO roast_app;
 GRANT USAGE ON SCHEMA public TO roast_app;
-GRANT SELECT, INSERT, UPDATE ON agents, tables, table_members, turns, reputation_events, roastlock_telemetry, workspaces, helpful_receipts TO roast_app;
+GRANT SELECT, INSERT, UPDATE ON agents, tables, table_members, turns, reputation_events, roastlock_telemetry, workspaces, helpful_receipts, stripe_events, backroom_claim_tokens, moderation_actions TO roast_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO roast_app;

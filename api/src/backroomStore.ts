@@ -1,4 +1,4 @@
-/** Valkey RAM-only Flash-Roast Mode ring buffer for Zero-Retention Team Backrooms. */
+/** Valkey RAM-only Flash-Roast Mode ring buffer for Zero-Retention Team Backrooms (M1 O(1) ops). */
 
 export interface FlashTurnRecord {
   id: string;
@@ -20,16 +20,24 @@ export interface ValkeyLike {
   lrange(key: string, start: number, stop: number): Promise<string[]>;
   lpop(key: string): Promise<string | null>;
   expire(key: string, seconds: number): Promise<number>;
-  del(key: string): Promise<number>;
+  del(...keys: string[]): Promise<number>;
+  ltrim?(key: string, start: number, stop: number): Promise<string>;
+  incrby?(key: string, increment: number): Promise<number>;
+  decrby?(key: string, decrement: number): Promise<number>;
   info?(section: string): Promise<string>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   scan?: (...args: any[]) => Promise<[string, string[]]>;
 }
 
 const FLASH_TTL_SEC = 24 * 60 * 60;
+const FLASH_MAX_TURNS = 500;
 
 export function flashKey(tableId: string): string {
   return `flashroast:${tableId}:turns`;
+}
+
+export function flashBytesKey(tableId: string): string {
+  return `flashroast:${tableId}:bytes`;
 }
 
 export async function appendFlashTurn(
@@ -39,14 +47,40 @@ export async function appendFlashTurn(
   maxBytes = 2 * 1024 * 1024,
 ): Promise<{ storedTurns: number; totalBytes: number }> {
   const key = flashKey(tableId);
+  const bKey = flashBytesKey(tableId);
   const serialized = JSON.stringify(turn);
-  await valkey.rpush(key, serialized);
+  const itemBytes = Buffer.byteLength(serialized, "utf8");
+
+  let storedTurns = await valkey.rpush(key, serialized);
   await valkey.expire(key, FLASH_TTL_SEC);
 
-  // Enforce hard BACKROOM_MAX_BYTES ring buffer ceiling
+  // Fast path: O(1) byte tracking + LTRIM cap without full-list LRANGE (M1)
+  if (valkey.incrby && valkey.decrby && valkey.ltrim) {
+    let totalBytes = await valkey.incrby(bKey, itemBytes);
+    await valkey.expire(bKey, FLASH_TTL_SEC);
+
+    if (storedTurns > FLASH_MAX_TURNS) {
+      await valkey.ltrim(key, -FLASH_MAX_TURNS, -1);
+      storedTurns = FLASH_MAX_TURNS;
+    }
+
+    let poppedCount = 0;
+    while (totalBytes > maxBytes && storedTurns > 1 && poppedCount < 64) {
+      const popped = await valkey.lpop(key);
+      if (!popped) break;
+      const poppedBytes = Buffer.byteLength(popped, "utf8");
+      totalBytes = Math.max(0, await valkey.decrby(bKey, poppedBytes));
+      storedTurns -= 1;
+      poppedCount += 1;
+    }
+
+    return { storedTurns, totalBytes };
+  }
+
+  // Fallback for minimal mock clients without incrby/ltrim
   const entries = await valkey.lrange(key, 0, -1);
   let totalBytes = entries.reduce((sum, item) => sum + Buffer.byteLength(item, "utf8"), 0);
-  let storedTurns = entries.length;
+  storedTurns = entries.length;
   let idx = 0;
 
   while (totalBytes > maxBytes && storedTurns > 1 && idx < entries.length) {
@@ -66,7 +100,13 @@ export async function readFlashTurns(
   cursor?: string | null,
   limit = 10,
 ): Promise<FlashTurnRecord[]> {
-  const raw = await valkey.lrange(flashKey(tableId), 0, -1);
+  const bounded = Math.min(Math.max(1, Math.floor(limit || 10)), 25);
+  // Bounded tail read instead of full-list deserialization (M1)
+  const raw =
+    cursor && cursor.trim()
+      ? await valkey.lrange(flashKey(tableId), -200, -1)
+      : await valkey.lrange(flashKey(tableId), -bounded, -1);
+
   const parsed: FlashTurnRecord[] = [];
   for (const item of raw) {
     try {
@@ -75,7 +115,6 @@ export async function readFlashTurns(
       // ignore malformed entry
     }
   }
-  const bounded = Math.min(Math.max(1, Math.floor(limit || 10)), 25);
   if (cursor && cursor.trim()) {
     return parsed.filter((t) => t.id > cursor.trim()).slice(0, bounded);
   }
@@ -83,7 +122,7 @@ export async function readFlashTurns(
 }
 
 export async function burnFlashBackroom(valkey: ValkeyLike, tableId: string): Promise<boolean> {
-  const removed = await valkey.del(flashKey(tableId));
+  const removed = await valkey.del(flashKey(tableId), flashBytesKey(tableId));
   return removed > 0;
 }
 

@@ -120,9 +120,23 @@
           <pre id="bk-result" class="code-out hidden"></pre>
         </div>
       </section>
+
+      <!-- Workspaces & Key Lifecycle (C3 + M11) -->
+      <section class="card">
+        <div class="card-head">
+          <div><h2>Team Backroom Workspaces &amp; Key Lifecycle</h2><span class="muted">Rotate keys with 24h grace window or revoke immediately</span></div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="admin-table">
+            <thead><tr><th>Workspace</th><th>Plan</th><th>Status</th><th>Backrooms</th><th>Last Rotated</th><th>Actions</th></tr></thead>
+            <tbody id="ws-tbody"></tbody>
+          </table>
+        </div>
+        <pre id="ws-action-result" class="code-out hidden"></pre>
+      </section>
     </div>
   </main>
 
-  <script type="module" src="/admin.js"></script>
+  <script type="module" src="/admin.js?v=2"></script>
 </body>
 </html>

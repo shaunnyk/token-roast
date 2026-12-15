@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { loadConfig } from "./config.js";
-import { createDatabaseClients, syncTableCentroids } from "./db.js";
+import { countUnsyncedTables, createDatabaseClients, syncTableCentroids } from "./db.js";
 import { BoundedRateLimiter } from "./rateLimit.js";
 import { RoastLockClient } from "./roastlockClient.js";
 import { registerRoutes } from "./routes.js";
@@ -11,7 +11,8 @@ async function main() {
   const app = Fastify({
     logger: { level: "info" },
     bodyLimit: config.maxBodyBytes,
-    trustProxy: true,
+    // H7: Restrict trusted proxy hops to loopback and private Docker bridge CIDRs
+    trustProxy: ["127.0.0.1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
     disableRequestLogging: !config.logRawBodies,
   });
 
@@ -24,19 +25,28 @@ async function main() {
   const rateLimiter = new BoundedRateLimiter(config.rateLimitMaxBuckets);
   const service = new TokenRoastService(pool, roastlock, rateLimiter, config, valkey);
 
-  registerRoutes(app, { pool, valkey, roastlock, service, config });
+  registerRoutes(app, { pool, valkey, roastlock, rateLimiter, service, config });
 
-  // Sync real 384-dim Roast Menu topic centroids on startup (best-effort retry)
-  try {
-    const synced = await syncTableCentroids(pool, roastlock);
-    if (synced > 0) {
-      app.log.info({ synced }, "Synced Roast Menu VECTOR(384) topic centroids");
+  const reconcileCentroids = async () => {
+    try {
+      const unsynced = await countUnsyncedTables(pool);
+      if (unsynced === 0) return;
+      const synced = await syncTableCentroids(pool, roastlock);
+      if (synced > 0) {
+        app.log.info({ synced }, "Synced Roast Menu VECTOR(384) topic centroids");
+      }
+    } catch (err) {
+      app.log.warn({ err: err instanceof Error ? err.message : String(err) }, "Centroid sync deferred; will retry");
     }
-  } catch (err) {
-    app.log.warn({ err: err instanceof Error ? err.message : String(err) }, "Centroid sync skipped on boot");
-  }
+  };
+
+  // Initial sync + periodic reconciler so centroids never remain unsynced after a transient boot failure (H8)
+  await reconcileCentroids();
+  const centroidTimer = setInterval(reconcileCentroids, 60_000);
+  centroidTimer.unref();
 
   const shutdown = async () => {
+    clearInterval(centroidTimer);
     await app.close();
     await pool.end();
     valkey.disconnect();

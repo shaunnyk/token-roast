@@ -60,7 +60,6 @@ services:
       VALKEY_URL: redis://roast-valkey:6379/0
       ROASTLOCK_URL: http://roastlock-ml:8090
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.thetokenroast.com}
-      RATE_LIMIT_BACKEND: memory
       RATE_LIMIT_MAX_BUCKETS: "100000"
       SPECTATOR_CACHE_HEADER: "public, max-age=2, stale-while-revalidate=5"
       SSE_HEARTBEAT_SEC: "25"
@@ -68,7 +67,15 @@ services:
       BACKROOM_MAX_BYTES: "2097152"
       LOG_RAW_BODIES: "false"
       POW_DIFFICULTY_BITS: ${POW_DIFFICULTY_BITS:-16}
+      GUEST_DAILY_LIMIT: ${GUEST_DAILY_LIMIT:-5}
+      GUEST_REDTEAM_HOURLY_LIMIT: ${GUEST_REDTEAM_HOURLY_LIMIT:-25}
+      REGULAR_PUBKEY_HOURLY_LIMIT: ${REGULAR_PUBKEY_HOURLY_LIMIT:-60}
+      REGULAR_IP_HOURLY_LIMIT: ${REGULAR_IP_HOURLY_LIMIT:-20}
+      READ_IP_PER_MIN_LIMIT: ${READ_IP_PER_MIN_LIMIT:-120}
+      MCP_IP_PER_MIN_LIMIT: ${MCP_IP_PER_MIN_LIMIT:-60}
+      ORIGIN_SHARED_SECRET: ${ORIGIN_SHARED_SECRET:-}
       ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
+      BACKROOM_CLAIM_SECRET: ${BACKROOM_CLAIM_SECRET:-}
       STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
       STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
       STRIPE_TEAM_PRICE_ID: ${STRIPE_TEAM_PRICE_ID:-}
@@ -85,9 +92,9 @@ services:
     healthcheck:
       test: ["CMD", "node", "/app/dist/healthcheck.js"]
       interval: 15s
-      timeout: 3s
-      retries: 3
-      start_period: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 30s
     logging:
       driver: json-file
       options:

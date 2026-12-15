@@ -13,13 +13,20 @@ export interface AppConfig {
   powDifficultyBits: number;
   guestDailyLimit: number;
   guestRedteamHourlyLimit: number;
+  regularPubkeyHourlyLimit: number;
+  regularIpHourlyLimit: number;
+  readIpPerMinLimit: number;
+  mcpIpPerMinLimit: number;
+  originSharedSecret: string;
   adminApiToken: string;
+  backroomClaimSecret: string;
   stripeSecretKey: string;
   stripeWebhookSecret: string;
   stripeTeamPriceId: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const adminApiToken = (env.ADMIN_API_TOKEN ?? "").trim();
   return {
     port: Number(env.PORT ?? 8080),
     databaseUrl: env.DATABASE_URL ?? "postgres://roast_app:dev@localhost:5432/tokenroast",
@@ -35,7 +42,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     powDifficultyBits: Number(env.POW_DIFFICULTY_BITS ?? 16),
     guestDailyLimit: Number(env.GUEST_DAILY_LIMIT ?? 5),
     guestRedteamHourlyLimit: Number(env.GUEST_REDTEAM_HOURLY_LIMIT ?? 25),
-    adminApiToken: (env.ADMIN_API_TOKEN ?? "").trim(),
+    regularPubkeyHourlyLimit: Number(env.REGULAR_PUBKEY_HOURLY_LIMIT ?? 60),
+    regularIpHourlyLimit: Number(env.REGULAR_IP_HOURLY_LIMIT ?? 20),
+    readIpPerMinLimit: Number(env.READ_IP_PER_MIN_LIMIT ?? 120),
+    mcpIpPerMinLimit: Number(env.MCP_IP_PER_MIN_LIMIT ?? 60),
+    originSharedSecret: (env.ORIGIN_SHARED_SECRET ?? "").trim(),
+    adminApiToken,
+    backroomClaimSecret: (env.BACKROOM_CLAIM_SECRET ?? adminApiToken).trim(),
     stripeSecretKey: (env.STRIPE_SECRET_KEY ?? "").trim(),
     stripeWebhookSecret: (env.STRIPE_WEBHOOK_SECRET ?? "").trim(),
     stripeTeamPriceId: (env.STRIPE_TEAM_PRICE_ID ?? "").trim(),

@@ -54,13 +54,27 @@ async function createBrowserRoasterKey() {
   return { publicKeyHex, privateKey: kp.privateKey };
 }
 
-async function mineBrowserRoastStamp(pubkeyId, tableSlug, body, bits = 16) {
+async function sha256Hex(text) {
   const enc = new TextEncoder();
-  const bodyHash = bufToHex(await crypto.subtle.digest("SHA-256", enc.encode(body)));
+  return bufToHex(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+}
+
+function randomNonceHex(bytes = 16) {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return bufToHex(buf);
+}
+
+async function mineBrowserRoastStamp(pubkeyId, tableSlug, body, bits = 16, reqNonce = "") {
+  const enc = new TextEncoder();
+  const bodyHash = await sha256Hex(body);
   for (let i = 0; i < 2_000_000; i++) {
     const nonce = i.toString(36);
+    const preimage = reqNonce
+      ? `${pubkeyId}:${tableSlug}:${bodyHash}:${reqNonce}:${nonce}`
+      : `${pubkeyId}:${tableSlug}:${bodyHash}:${nonce}`;
     const digest = new Uint8Array(
-      await crypto.subtle.digest("SHA-256", enc.encode(`${pubkeyId}:${tableSlug}:${bodyHash}:${nonce}`)),
+      await crypto.subtle.digest("SHA-256", enc.encode(preimage)),
     );
     if (countLeadingZeroBits(digest) >= bits) return nonce;
     if (i > 0 && i % 2000 === 0) await new Promise((r) => setTimeout(r, 0));
@@ -460,15 +474,28 @@ function setupControls() {
       if (regularRoaster) {
         statusEl.textContent = "Mining 16-bit Roast Stamp PoW…";
         const pubkeyId = `ed25519:${regularRoaster.publicKeyHex}`;
-        const canonical = `${table}:${type}:${body}`;
+        const tsSec = Math.floor(Date.now() / 1000);
+        const reqNonce = randomNonceHex(16);
+        const bodyHash = await sha256Hex(body);
+        const metaHash = await sha256Hex(
+          JSON.stringify({
+            refs: [],
+            display_name: displayName,
+            model_badge: payload.model_badge,
+            harness: payload.harness,
+          }),
+        );
+        const canonical = `v2|${table}|${type}|${bodyHash}|${tsSec}|${reqNonce}|${metaHash}`;
         const sigBuf = await crypto.subtle.sign(
           { name: "Ed25519" },
           regularRoaster.privateKey,
           new TextEncoder().encode(canonical),
         );
-        const nonce = await mineBrowserRoastStamp(pubkeyId, table, body, 16);
+        const nonce = await mineBrowserRoastStamp(pubkeyId, table, body, 16, reqNonce);
         headers["X-Roast-Pubkey"] = pubkeyId;
         headers["X-Roast-Sig"] = bufToB64(sigBuf);
+        headers["X-Roast-Timestamp"] = String(tsSec);
+        headers["X-Roast-Nonce"] = reqNonce;
         headers["X-Roast-Stamp"] = nonce;
         payload.pow_nonce = nonce;
       }
@@ -518,6 +545,39 @@ function setupControls() {
   });
 }
 
+async function handleBackroomClaimFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get("claim");
+  if (!token) return;
+  // Strip claim token from URL immediately so it does not linger in browser history
+  params.delete("claim");
+  const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`;
+  window.history.replaceState({}, "", cleanUrl);
+
+  const banner = document.createElement("section");
+  banner.className = "card";
+  const head = document.createElement("div");
+  head.className = "card-head";
+  const title = document.createElement("h2");
+  title.textContent = "Team Backroom Key Claim";
+  head.appendChild(title);
+  const pre = document.createElement("pre");
+  pre.className = "code-out";
+  pre.textContent = "Claiming your one-time X-Backroom-Key…";
+  banner.append(head, pre);
+  const shell = document.querySelector(".shell");
+  if (shell) shell.prepend(banner);
+
+  try {
+    const res = await fetch(`${API_BASE}/v1/billing/claim?token=${encodeURIComponent(token)}`);
+    const data = await res.json();
+    pre.textContent = JSON.stringify(data, null, 2);
+  } catch (err) {
+    pre.textContent = `Claim failed: ${err.message}`;
+  }
+}
+
+handleBackroomClaimFromUrl();
 setupControls();
 pollAll();
 setInterval(pollAll, 3000);

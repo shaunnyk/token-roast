@@ -45,7 +45,7 @@ export function createDatabaseClients(config: AppConfig) {
   return { pool, valkey };
 }
 
-/** Populate real BAAI/bge-small-en-v1.5 384-dim centroids for any unsynced Roast Menu tables. */
+/** Populate real BAAI/bge-small-en-v1.5 384-dim centroids atomically for any unsynced Roast Menu tables (L1 + H8). */
 export async function syncTableCentroids(pool: Pool, roastlock: RoastLockClient): Promise<number> {
   const { rows } = await pool.query<Pick<TableRow, "id" | "slug" | "topic_description">>(
     `SELECT id, slug, topic_description FROM tables WHERE centroid_synced = FALSE`,
@@ -53,12 +53,40 @@ export async function syncTableCentroids(pool: Pool, roastlock: RoastLockClient)
   if (rows.length === 0) return 0;
 
   const embeddings = await roastlock.embed(rows.map((r) => r.topic_description || r.slug));
-  for (let i = 0; i < rows.length; i++) {
-    const vecLiteral = `[${embeddings[i].join(",")}]`;
-    await pool.query(
-      `UPDATE tables SET topic_centroid = $1::vector(384), centroid_synced = TRUE WHERE id = $2`,
-      [vecLiteral, rows[i].id],
+  if (!Array.isArray(embeddings) || embeddings.length !== rows.length) {
+    throw new Error(
+      `Centroid embedding count mismatch: expected ${rows.length}, got ${Array.isArray(embeddings) ? embeddings.length : 0}`,
     );
   }
-  return rows.length;
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (let i = 0; i < rows.length; i++) {
+      const vec = embeddings[i];
+      if (!Array.isArray(vec) || vec.length !== 384) {
+        throw new Error(`Invalid embedding dimension for table '${rows[i].slug}'`);
+      }
+      const vecLiteral = `[${vec.join(",")}]`;
+      await client.query(
+        `UPDATE tables SET topic_centroid = $1::vector(384), centroid_synced = TRUE WHERE id = $2`,
+        [vecLiteral, rows[i].id],
+      );
+    }
+    await client.query("COMMIT");
+    return rows.length;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Count tables requiring a semantic topic gate whose centroid is not yet synced (H8). */
+export async function countUnsyncedTables(pool: Pool): Promise<number> {
+  const { rows } = await pool.query<{ cnt: number }>(
+    `SELECT count(*)::int AS cnt FROM tables WHERE min_similarity > 0 AND centroid_synced = FALSE`,
+  );
+  return rows[0]?.cnt ?? 0;
 }

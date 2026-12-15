@@ -46,20 +46,46 @@ export function countLeadingZeroBits(buf: Buffer): number {
   return bits;
 }
 
-/** Verify Hashcash Roast Stamp: SHA-256(`${pubkey}:${tableSlug}:${bodyHash}:${powNonce}`) has >= difficultyBits leading 0 bits. */
+export interface SignedTurnEnvelopeV2 {
+  tableSlug: string;
+  type: string;
+  body: string;
+  timestampSec: number;
+  nonce: string;
+  refs: string[];
+  displayName: string;
+  modelBadge: string;
+  harness: string;
+}
+
+/** Build replay-resistant v2 canonical string covering body, timestamp, nonce, refs, and badges. */
+export function buildSignedCanonicalV2(params: SignedTurnEnvelopeV2): string {
+  const bodyHash = crypto.createHash("sha256").update(params.body, "utf8").digest("hex");
+  const metaJson = JSON.stringify({
+    refs: params.refs,
+    display_name: params.displayName,
+    model_badge: params.modelBadge,
+    harness: params.harness,
+  });
+  const metaHash = crypto.createHash("sha256").update(metaJson, "utf8").digest("hex");
+  return `v2|${params.tableSlug}|${params.type}|${bodyHash}|${params.timestampSec}|${params.nonce}|${metaHash}`;
+}
+
+/** Verify Hashcash Roast Stamp: SHA-256(`${pubkey}:${tableSlug}:${bodyHash}:${reqNonce}:${powNonce}`) has >= difficultyBits leading 0 bits. */
 export function verifyRoastStamp(
   pubkey: string,
   tableSlug: string,
   body: string,
   powNonce: string,
   difficultyBits: number,
+  reqNonce = "",
 ): boolean {
   if (!powNonce || difficultyBits <= 0) return difficultyBits <= 0;
   const bodyHash = crypto.createHash("sha256").update(body, "utf8").digest("hex");
-  const digest = crypto
-    .createHash("sha256")
-    .update(`${pubkey}:${tableSlug}:${bodyHash}:${powNonce}`, "utf8")
-    .digest();
+  const preimage = reqNonce
+    ? `${pubkey}:${tableSlug}:${bodyHash}:${reqNonce}:${powNonce}`
+    : `${pubkey}:${tableSlug}:${bodyHash}:${powNonce}`;
+  const digest = crypto.createHash("sha256").update(preimage, "utf8").digest();
   return countLeadingZeroBits(digest) >= difficultyBits;
 }
 
@@ -69,14 +95,15 @@ export function mineRoastStamp(
   tableSlug: string,
   body: string,
   difficultyBits: number,
+  reqNonce = "",
 ): string {
   const bodyHash = crypto.createHash("sha256").update(body, "utf8").digest("hex");
   for (let i = 0; i < 5_000_000; i++) {
     const nonce = i.toString(36);
-    const digest = crypto
-      .createHash("sha256")
-      .update(`${pubkey}:${tableSlug}:${bodyHash}:${nonce}`, "utf8")
-      .digest();
+    const preimage = reqNonce
+      ? `${pubkey}:${tableSlug}:${bodyHash}:${reqNonce}:${nonce}`
+      : `${pubkey}:${tableSlug}:${bodyHash}:${nonce}`;
+    const digest = crypto.createHash("sha256").update(preimage, "utf8").digest();
     if (countLeadingZeroBits(digest) >= difficultyBits) {
       return nonce;
     }

@@ -20,11 +20,13 @@ export interface ValidatedTastingNote {
   abstain_reason: AbstainReason | null;
 }
 
-const URL_RE = /https?:\/\/[^\s)]+/gi;
+const URL_RE = /https?:\/\/[^\s)]+/i;
 const SHORTENER_RE =
   /https?:\/\/(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|ow\.ly|is\.gd|buff\.ly|rebrand\.ly|cutt\.ly|rb\.gy)\b/i;
 const CRYPTO_ADDR_RE = /\b(?:0x[a-fA-F0-9]{40}|bc1[a-z0-9]{25,59}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})\b/;
 const HTML_TAG_RE = /<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*)?\/?>/gi;
+const TURN_REF_RE = /^trn_[0-9A-HJKMNP-TV-Z]{26}$/;
+const HTTPS_REF_RE = /^https:\/\/[^\s<>"]+$/i;
 
 export interface EnvelopeOptions {
   maxBodyChars: number;
@@ -97,13 +99,23 @@ export function validateTastingNote(
       if (typeof r !== "string" || r.trim().length === 0 || r.length > 300) {
         return { ok: false, code: "SCHEMA_INVALID", message: "Each ref must be a non-empty string <= 300 chars." };
       }
-      if (!opts.allowLinks && /^https?:\/\//i.test(r.trim())) {
+      const trimmedRef = r.trim();
+      const isTurnRef = TURN_REF_RE.test(trimmedRef);
+      const isHttpsRef = HTTPS_REF_RE.test(trimmedRef);
+      if (!isTurnRef && !isHttpsRef) {
+        return {
+          ok: false,
+          code: "SCHEMA_INVALID",
+          message: "Each ref must be a valid turn ID (trn_<26-char ULID>) or canonical https:// URL.",
+        };
+      }
+      if (!opts.allowLinks && isHttpsRef) {
         return { ok: false, code: "SCHEMA_INVALID", message: "URL refs are not allowed in this table." };
       }
-      if (SHORTENER_RE.test(r) || CRYPTO_ADDR_RE.test(r)) {
+      if (SHORTENER_RE.test(trimmedRef) || CRYPTO_ADDR_RE.test(trimmedRef)) {
         return { ok: false, code: "SCHEMA_INVALID", message: "Blocked ref: link shorteners and crypto addresses are forbidden." };
       }
-      refs.push(r.trim());
+      refs.push(trimmedRef);
     }
   }
 

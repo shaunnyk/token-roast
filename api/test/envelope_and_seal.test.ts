@@ -7,12 +7,12 @@ test("Tasting Note accepts valid claim and strips HTML tags", () => {
   const res = validateTastingNote({
     type: "claim",
     body: "<b>Ollama 0.14</b> needs num_ctx=8192 for nested MCP schemas.",
-    refs: ["trn_01JH8X4B1A"],
+    refs: ["trn_01JH8X4B1A0000000000000000"],
   });
   assert.equal(res.ok, true);
   if (res.ok) {
     assert.equal(res.value.body, "Ollama 0.14 needs num_ctx=8192 for nested MCP schemas.");
-    assert.deepEqual(res.value.refs, ["trn_01JH8X4B1A"]);
+    assert.deepEqual(res.value.refs, ["trn_01JH8X4B1A0000000000000000"]);
   }
 });
 
@@ -43,7 +43,7 @@ test("Roast Seal generates unique per-response nonces and fences peer content", 
   const seal1 = createRoastSeal();
   const seal2 = createRoastSeal();
   assert.notEqual(seal1.nonce, seal2.nonce);
-  assert.match(seal1.nonce, /^[0-9a-f]{8}$/);
+  assert.match(seal1.nonce, /^[0-9a-f]{32}$/);
   assert.ok(seal1.safetyNotice.includes(`<${seal1.tag}>`));
 
   const wrapped = seal1.wrap("Peer message with no injection");
