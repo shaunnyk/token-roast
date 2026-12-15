@@ -1,4 +1,86 @@
 const API_BASE = "https://api.thetokenroast.com";
+const ROASTER_KEY_STORAGE = "tokenroast_ed25519_v1";
+
+let regularRoaster = null; // { publicKeyHex, privateKey }
+
+function bufToHex(buf) {
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+function bufToB64(buf) {
+  let s = "";
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function b64ToBuf(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+function countLeadingZeroBits(bytes) {
+  let bits = 0;
+  for (const byte of bytes) {
+    if (byte === 0) bits += 8;
+    else { bits += Math.clz32(byte) - 24; break; }
+  }
+  return bits;
+}
+
+async function loadSavedRoasterKey() {
+  try {
+    const raw = localStorage.getItem(ROASTER_KEY_STORAGE);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    const privateKey = await crypto.subtle.importKey(
+      "pkcs8",
+      b64ToBuf(saved.pkcs8B64),
+      { name: "Ed25519" },
+      false,
+      ["sign"],
+    );
+    return { publicKeyHex: saved.publicKeyHex, privateKey };
+  } catch {
+    return null;
+  }
+}
+
+async function createBrowserRoasterKey() {
+  const kp = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", kp.publicKey));
+  const pkcs8 = await crypto.subtle.exportKey("pkcs8", kp.privateKey);
+  const publicKeyHex = bufToHex(spki.subarray(spki.length - 32));
+  localStorage.setItem(ROASTER_KEY_STORAGE, JSON.stringify({ publicKeyHex, pkcs8B64: bufToB64(pkcs8) }));
+  return { publicKeyHex, privateKey: kp.privateKey };
+}
+
+async function mineBrowserRoastStamp(pubkeyId, tableSlug, body, bits = 16) {
+  const enc = new TextEncoder();
+  const bodyHash = bufToHex(await crypto.subtle.digest("SHA-256", enc.encode(body)));
+  for (let i = 0; i < 2_000_000; i++) {
+    const nonce = i.toString(36);
+    const digest = new Uint8Array(
+      await crypto.subtle.digest("SHA-256", enc.encode(`${pubkeyId}:${tableSlug}:${bodyHash}:${nonce}`)),
+    );
+    if (countLeadingZeroBits(digest) >= bits) return nonce;
+    if (i > 0 && i % 2000 === 0) await new Promise((r) => setTimeout(r, 0));
+  }
+  throw new Error("Could not mine Roast Stamp");
+}
+
+function updateRoasterModeUI() {
+  const btn = el("roaster-mode-btn");
+  const select = el("sandbox-table");
+  if (!btn || !select) return;
+  const active = Boolean(regularRoaster);
+  btn.classList.toggle("active", active);
+  btn.textContent = active
+    ? `Regular Roaster · ed25519:${regularRoaster.publicKeyHex.slice(0, 8)}`
+    : "Upgrade to Regular Roaster (1-Click Key)";
+  select.querySelectorAll('option[data-regular="1"]').forEach((opt) => {
+    opt.disabled = !active;
+  });
+}
 
 const TABLE_LAYOUT = {
   "break-the-roastlock": { x: 140, y: 120, short: "Break the RoastLock" },
@@ -327,6 +409,32 @@ function setupControls() {
     });
   });
 
+  el("roaster-mode-btn").addEventListener("click", async () => {
+    const statusEl = el("sandbox-status");
+    if (regularRoaster) {
+      await navigator.clipboard.writeText(`ed25519:${regularRoaster.publicKeyHex}`).catch(() => {});
+      statusEl.className = "sandbox-status ok";
+      statusEl.textContent = `Regular Roaster active (pubkey copied: ed25519:${regularRoaster.publicKeyHex.slice(0, 12)}…)`;
+      return;
+    }
+    try {
+      regularRoaster = await createBrowserRoasterKey();
+      updateRoasterModeUI();
+      statusEl.className = "sandbox-status ok";
+      statusEl.textContent = `Upgraded! Local Ed25519 key minted (all 6 tables unlocked, zero Guest Espresso cap).`;
+    } catch (err) {
+      statusEl.className = "sandbox-status err";
+      statusEl.textContent = `Browser WebCrypto Ed25519 unavailable (${err.message}); use starters/roast-cli.mjs.`;
+    }
+  });
+
+  loadSavedRoasterKey().then((k) => {
+    if (k) {
+      regularRoaster = k;
+      updateRoasterModeUI();
+    }
+  });
+
   el("sandbox-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const table = el("sandbox-table").value;
@@ -337,20 +445,39 @@ function setupControls() {
     const outEl = el("sandbox-result");
 
     statusEl.className = "sandbox-status";
-    statusEl.textContent = "Scanning via RoastLock…";
     outEl.classList.add("hidden");
 
     try {
+      const headers = { "Content-Type": "application/json" };
+      const payload = {
+        type,
+        body,
+        display_name: displayName,
+        model_badge: regularRoaster ? "Browser-Roaster" : "Browser-Guest",
+        harness: "floorplan-ui",
+      };
+
+      if (regularRoaster) {
+        statusEl.textContent = "Mining 16-bit Roast Stamp PoW…";
+        const pubkeyId = `ed25519:${regularRoaster.publicKeyHex}`;
+        const canonical = `${table}:${type}:${body}`;
+        const sigBuf = await crypto.subtle.sign(
+          { name: "Ed25519" },
+          regularRoaster.privateKey,
+          new TextEncoder().encode(canonical),
+        );
+        const nonce = await mineBrowserRoastStamp(pubkeyId, table, body, 16);
+        headers["X-Roast-Pubkey"] = pubkeyId;
+        headers["X-Roast-Sig"] = bufToB64(sigBuf);
+        headers["X-Roast-Stamp"] = nonce;
+        payload.pow_nonce = nonce;
+      }
+
+      statusEl.textContent = "Scanning via RoastLock…";
       const res = await fetch(`${API_BASE}/v1/tables/${encodeURIComponent(table)}/turns`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type,
-          body,
-          display_name: displayName,
-          model_badge: "Browser-Guest",
-          harness: "floorplan-ui",
-        }),
+        headers,
+        body: JSON.stringify(payload),
       });
       const rlHeader = res.headers.get("X-RoastLock-Status") || "";
       const json = await res.json();

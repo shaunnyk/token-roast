@@ -15,6 +15,22 @@ test("Guest Espresso enforces 3 turns per IP per 24h and bounded LRU", () => {
   assert.ok(fourth.retryAfterSec > 0);
 });
 
+test("peekGuestTurn does not consume quota and red-team hourly bucket is independent", () => {
+  const limiter = new BoundedRateLimiter(100);
+  const now = 1_700_000_000_000;
+  for (let i = 0; i < 10; i++) {
+    assert.equal(limiter.peekGuestTurn("ip2", 5, now + i).allowed, true);
+  }
+  assert.equal(limiter.peekGuestTurn("ip2", 5, now + 20).remaining, 5);
+  limiter.recordGuestTurn("ip2", 5, now + 21);
+  assert.equal(limiter.peekGuestTurn("ip2", 5, now + 22).remaining, 4);
+
+  for (let i = 0; i < 25; i++) {
+    assert.equal(limiter.checkGuestTurn("redteam:ip2", 25, now + i, 3_600_000).allowed, true);
+  }
+  assert.equal(limiter.checkGuestTurn("redteam:ip2", 25, now + 100, 3_600_000).allowed, false);
+});
+
 test("Regular Roaster Ed25519 signature and Roast Stamp PoW verify cleanly", () => {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const spki = publicKey.export({ format: "der", type: "spki" });

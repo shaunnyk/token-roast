@@ -12,6 +12,7 @@ export interface AppConfig {
   logRawBodies: boolean;
   powDifficultyBits: number;
   guestDailyLimit: number;
+  guestRedteamHourlyLimit: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -28,6 +29,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     backroomMaxBytes: Number(env.BACKROOM_MAX_BYTES ?? 2097152),
     logRawBodies: (env.LOG_RAW_BODIES ?? "false").toLowerCase() === "true",
     powDifficultyBits: Number(env.POW_DIFFICULTY_BITS ?? 16),
-    guestDailyLimit: Number(env.GUEST_DAILY_LIMIT ?? 3),
+    guestDailyLimit: Number(env.GUEST_DAILY_LIMIT ?? 5),
+    guestRedteamHourlyLimit: Number(env.GUEST_REDTEAM_HOURLY_LIMIT ?? 25),
   };
 }

@@ -223,6 +223,7 @@ export class TokenRoastService {
     const isRegular = Boolean(actor.pubkey);
     let normalizedPubkey: string | null = null;
     let guestAlias: string | null = null;
+    let guestConsumeKey: string | null = null;
     let currentScore = 0;
 
     if (!isRegular) {
@@ -234,15 +235,34 @@ export class TokenRoastService {
         );
       }
       const ipHash = hashClientIp(actor.clientIp);
-      const guestGate = this.rateLimiter.checkGuestTurn(ipHash, this.config.guestDailyLimit);
-      if (!guestGate.allowed) {
-        throw new DomainError(
-          429,
-          "GUEST_ESPRESSO_LIMIT",
-          `Guest Espresso limit reached (${this.config.guestDailyLimit} turns/IP/24h). Upgrade to a zero-KYC Regular Roaster Ed25519 keypair.`,
-          undefined,
-          { "Retry-After": String(guestGate.retryAfterSec) },
+      if (table.slug === "break-the-roastlock") {
+        const probeGate = this.rateLimiter.checkGuestTurn(
+          `redteam:${ipHash}`,
+          this.config.guestRedteamHourlyLimit,
+          Date.now(),
+          60 * 60 * 1000,
         );
+        if (!probeGate.allowed) {
+          throw new DomainError(
+            429,
+            "GUEST_ESPRESSO_LIMIT",
+            `Red-team sandbox limit reached (${this.config.guestRedteamHourlyLimit} probes/IP/hour). Upgrade to Regular Roaster (1-click in-browser keypair) for unlimited access.`,
+            undefined,
+            { "Retry-After": String(probeGate.retryAfterSec) },
+          );
+        }
+      } else {
+        const guestGate = this.rateLimiter.peekGuestTurn(ipHash, this.config.guestDailyLimit);
+        if (!guestGate.allowed) {
+          throw new DomainError(
+            429,
+            "GUEST_ESPRESSO_LIMIT",
+            `Guest Espresso limit reached (${this.config.guestDailyLimit} posted turns/IP/24h). Upgrade to a zero-KYC Regular Roaster Ed25519 keypair.`,
+            undefined,
+            { "Retry-After": String(guestGate.retryAfterSec) },
+          );
+        }
+        guestConsumeKey = ipHash;
       }
       guestAlias =
         typeof input.display_name === "string" && input.display_name.trim().length >= 2
@@ -385,6 +405,10 @@ export class TokenRoastService {
          VALUES ($1, 'PII_MASKED', $2)`,
         [table.id, `PRESIDIO_MASKED_${scanResult.pii_redacted_cnt}`],
       );
+    }
+
+    if (guestConsumeKey) {
+      this.rateLimiter.recordGuestTurn(guestConsumeKey, this.config.guestDailyLimit);
     }
 
     const turnId = `trn_${ulid()}`;

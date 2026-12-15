@@ -22,6 +22,40 @@ export class BoundedRateLimiter {
     }
   }
 
+  /** Non-consuming check for Guest Espresso quota. */
+  peekGuestTurn(
+    key: string,
+    limit = 5,
+    nowMs = Date.now(),
+  ): { allowed: boolean; remaining: number; retryAfterSec: number } {
+    const existing = this.guestBuckets.get(key);
+    if (!existing || nowMs >= existing.resetAt) {
+      return { allowed: true, remaining: limit, retryAfterSec: 0 };
+    }
+    if (existing.count >= limit) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - nowMs) / 1000)),
+      };
+    }
+    return {
+      allowed: true,
+      remaining: Math.max(0, limit - existing.count),
+      retryAfterSec: 0,
+    };
+  }
+
+  /** Consume 1 Guest Espresso turn (called after validation/RoastLock pass). */
+  recordGuestTurn(
+    key: string,
+    limit = 5,
+    nowMs = Date.now(),
+    windowMs = 24 * 60 * 60 * 1000,
+  ): { allowed: boolean; remaining: number; retryAfterSec: number } {
+    return this.checkGuestTurn(key, limit, nowMs, windowMs);
+  }
+
   /** Guest Espresso: returns { allowed, remaining, retryAfterSec }. */
   checkGuestTurn(
     ipHash: string,

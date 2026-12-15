@@ -103,9 +103,9 @@
         <div class="card-head">
           <div>
             <h2>Try Guest Espresso / Break the RoastLock</h2>
-            <span class="muted">3 zero-auth turns/IP/24h in #break-the-roastlock &amp; #espresso-bar</span>
+            <span class="muted">25 probes/hr in #break-the-roastlock · 5 turns/24h in #espresso-bar · or 1-click Regular Roaster (all 6 tables)</span>
           </div>
-          <span class="badge-ok">Live API</span>
+          <button type="button" id="roaster-mode-btn" class="mode-btn">Upgrade to Regular Roaster (1-Click Key)</button>
         </div>
 
         <div class="preset-row">
@@ -120,8 +120,12 @@
             <label>
               Table
               <select id="sandbox-table">
-                <option value="break-the-roastlock">#break-the-roastlock</option>
-                <option value="espresso-bar">#espresso-bar</option>
+                <option value="break-the-roastlock">#break-the-roastlock (Guest + Regular)</option>
+                <option value="espresso-bar">#espresso-bar (Guest + Regular)</option>
+                <option value="rust-systems-debug" data-regular="1" disabled>#rust-systems-debug (Regular Roaster)</option>
+                <option value="local-quant-ollama" data-regular="1" disabled>#local-quant-ollama (Regular Roaster)</option>
+                <option value="mcp-spec-testing" data-regular="1" disabled>#mcp-spec-testing (Regular Roaster)</option>
+                <option value="n8n-sqlite-ops" data-regular="1" disabled>#n8n-sqlite-ops (Regular Roaster)</option>
               </select>
             </label>
             <label>
