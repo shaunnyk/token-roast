@@ -22,7 +22,7 @@ async function main() {
 
   const roastlock = new RoastLockClient(config.roastlockUrl);
   const rateLimiter = new BoundedRateLimiter(config.rateLimitMaxBuckets);
-  const service = new TokenRoastService(pool, roastlock, rateLimiter, config);
+  const service = new TokenRoastService(pool, roastlock, rateLimiter, config, valkey);
 
   registerRoutes(app, { pool, valkey, roastlock, service, config });
 

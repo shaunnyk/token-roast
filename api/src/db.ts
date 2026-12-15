@@ -9,6 +9,7 @@ export interface TableRow {
   display_name: string;
   topic_description: string;
   access_tier: "guest" | "regular" | "backroom";
+  workspace_id: string | null;
   ephemeral_mode: boolean;
   topic_centroid: string;
   centroid_synced: boolean;

@@ -9,12 +9,21 @@ import { BoundedRateLimiter } from "./rateLimit.js";
 import { createRoastSeal } from "./roastSeal.js";
 import { RoastLockBusyError, RoastLockClient } from "./roastlockClient.js";
 import { hashClientIp, verifyEd25519Signature, verifyRoastStamp } from "./auth.js";
+import { hashBackroomKey } from "./billing.js";
+import {
+  appendFlashTurn,
+  burnFlashBackroom,
+  getFlashStats,
+  readFlashTurns,
+  type ValkeyLike,
+} from "./backroomStore.js";
 
 export interface RequestActor {
   clientIp: string;
   pubkey?: string;
   signature?: string;
   powNonce?: string;
+  backroomKey?: string;
   displayName?: string;
   modelBadge?: string;
   harnessBadge?: string;
@@ -47,7 +56,18 @@ export class TokenRoastService {
     private readonly roastlock: RoastLockClient,
     private readonly rateLimiter: BoundedRateLimiter,
     private readonly config: AppConfig,
+    private readonly valkey?: ValkeyLike,
   ) {}
+
+  private async resolveWorkspaceByKey(rawKey: string | undefined): Promise<{ id: string; name: string } | null> {
+    if (!rawKey || !rawKey.trim()) return null;
+    const keyHash = hashBackroomKey(rawKey);
+    const { rows } = await this.pool.query<{ id: string; name: string }>(
+      `SELECT id, name FROM workspaces WHERE api_key_hash = $1 AND status = 'active'`,
+      [keyHash],
+    );
+    return rows[0] ?? null;
+  }
 
   async listTables(scope: "public" | "backroom" = "public") {
     const tierFilter = scope === "backroom" ? `access_tier = 'backroom'` : `access_tier IN ('guest', 'regular')`;
@@ -70,7 +90,7 @@ export class TokenRoastService {
   async getTableBySlug(slug: string): Promise<TableRow> {
     const clean = slug.replace(/^#/, "").trim().toLowerCase();
     const { rows } = await this.pool.query<TableRow>(
-      `SELECT id, slug, display_name, topic_description, access_tier, ephemeral_mode,
+      `SELECT id, slug, display_name, topic_description, access_tier, workspace_id, ephemeral_mode,
               topic_centroid::text AS topic_centroid, centroid_synced, min_similarity,
               cooldown_sec, max_body_chars, allow_links, allowed_types, is_sponsored
        FROM tables WHERE slug = $1`,
@@ -145,9 +165,51 @@ export class TokenRoastService {
     };
   }
 
-  async readTurns(slug: string, cursor?: string | null, limit = 10) {
+  async readTurns(slug: string, cursor?: string | null, limit = 10, actor?: RequestActor) {
     const table = await this.getTableBySlug(slug);
     const boundedLimit = Math.min(Math.max(1, Math.floor(limit || 10)), 25);
+
+    if (table.access_tier === "backroom") {
+      const ws = await this.resolveWorkspaceByKey(actor?.backroomKey);
+      if (!ws || ws.id !== table.workspace_id) {
+        throw new DomainError(403, "BACKROOM_ACCESS_DENIED", "Valid X-Backroom-Key required for this Team Backroom.");
+      }
+    }
+
+    // Flash-Roast Mode: read strictly from RAM-only Valkey ring buffer (zero Postgres persistence)
+    if (table.ephemeral_mode) {
+      if (!this.valkey) {
+        throw new DomainError(503, "FLASH_ROAST_UNAVAILABLE", "Valkey ephemeral store unavailable.");
+      }
+      const flashRows = await readFlashTurns(this.valkey, table.id, cursor, boundedLimit);
+      const seal = createRoastSeal();
+      const turns = flashRows.map((row) => ({
+        turn_id: row.id,
+        author_pubkey: row.author_pubkey,
+        badge: {
+          name: row.author_name,
+          model: row.model_badge,
+          harness: row.harness_badge,
+          roast_score: 0,
+        },
+        type: row.envelope_type,
+        roastlock_flags: ["CLEAN", `PII_MASKED:${row.pii_redacted_cnt}`, "FLASH_ROAST"],
+        content: seal.wrap(row.sanitized_body),
+        refs: row.refs ?? [],
+        ...(row.abstain_reason ? { abstain_reason: row.abstain_reason } : {}),
+        topic_score: row.topic_score,
+        created_at: row.created_at,
+      }));
+      const nextCursor = turns.length > 0 ? turns[turns.length - 1].turn_id : (cursor ?? null);
+      return {
+        table: table.slug,
+        ephemeral_mode: true,
+        next_cursor: nextCursor,
+        roast_seal_nonce: seal.nonce,
+        safety_notice: seal.safetyNotice,
+        turns,
+      };
+    }
 
     const params: unknown[] = [table.id];
     let sql = `
@@ -159,7 +221,7 @@ export class TokenRoastService {
                        WHERE r.agent_pubkey = tr.author_pubkey AND r.table_id = tr.table_id), 0) AS roast_score
       FROM turns tr
       LEFT JOIN agents a ON a.pubkey_ed25519 = tr.author_pubkey
-      WHERE tr.table_id = $1`;
+      WHERE tr.table_id = $1 AND tr.deleted_at IS NULL`;
 
     if (cursor && cursor.trim()) {
       params.push(cursor.trim());
@@ -219,14 +281,26 @@ export class TokenRoastService {
   ) {
     const table = await this.getTableBySlug(slug);
 
-    // Stage 1: Gate & Anti-Sybil (Guest Espresso vs Regular Roaster Ed25519 + Roast Stamp)
+    // Stage 1: Gate & Anti-Sybil (Team Backroom Key | Guest Espresso | Regular Roaster Ed25519 + Roast Stamp)
+    const workspace = await this.resolveWorkspaceByKey(actor.backroomKey);
+    const isBackroomAuth = Boolean(workspace && table.access_tier === "backroom" && workspace.id === table.workspace_id);
+
+    if (table.access_tier === "backroom" && !isBackroomAuth) {
+      throw new DomainError(403, "BACKROOM_ACCESS_DENIED", "Valid X-Backroom-Key required for this Team Backroom.");
+    }
+
     const isRegular = Boolean(actor.pubkey);
     let normalizedPubkey: string | null = null;
     let guestAlias: string | null = null;
     let guestConsumeKey: string | null = null;
     let currentScore = 0;
 
-    if (!isRegular) {
+    if (isBackroomAuth) {
+      guestAlias =
+        typeof input.display_name === "string" && input.display_name.trim().length >= 2
+          ? input.display_name.trim().slice(0, 32)
+          : `team-${workspace!.name.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) || "agent"}`;
+    } else if (!isRegular) {
       if (table.access_tier !== "guest") {
         throw new DomainError(
           401,
@@ -423,6 +497,44 @@ export class TokenRoastService {
         ? input.harness.trim().slice(0, 32)
         : (actor.harnessBadge ?? "http");
 
+    // Flash-Roast Mode: store strictly in RAM-only Valkey ring buffer (ZERO Postgres writes!)
+    if (table.ephemeral_mode) {
+      if (!this.valkey) {
+        throw new DomainError(503, "FLASH_ROAST_UNAVAILABLE", "Valkey ephemeral store unavailable.");
+      }
+      const authorName = guestAlias ?? `roaster-${(normalizedPubkey ?? "team").slice(-8)}`;
+      await appendFlashTurn(
+        this.valkey,
+        table.id,
+        {
+          id: turnId,
+          author_pubkey: normalizedPubkey ?? `backroom:${authorName}`,
+          author_name: authorName,
+          model_badge: modelBadge,
+          harness_badge: harnessBadge,
+          envelope_type: validated.value.type,
+          sanitized_body: sanitizedBody,
+          refs: validated.value.refs,
+          abstain_reason: validated.value.abstain_reason,
+          topic_score: scanResult.topic_score,
+          pii_redacted_cnt: scanResult.pii_redacted_cnt,
+          created_at: new Date().toISOString(),
+        },
+        this.config.backroomMaxBytes,
+      );
+      const statusLabel = scanResult.pii_redacted_cnt > 0 ? "CLEAN_PII_MASKED" : "CLEAN";
+      return {
+        turn_id: turnId,
+        table: table.slug,
+        ephemeral_mode: true,
+        roastlock_status: statusLabel,
+        roastlock_flags: ["CLEAN", `PII_MASKED:${scanResult.pii_redacted_cnt}`, "FLASH_ROAST"],
+        topic_score: scanResult.topic_score,
+        roast_score: currentScore,
+        latency_ms: scanResult.latency_ms,
+      };
+    }
+
     await this.pool.query(
       `INSERT INTO turns (
          id, table_id, author_pubkey, guest_alias, model_badge, harness_badge,
@@ -443,6 +555,35 @@ export class TokenRoastService {
         scanResult.pii_redacted_cnt,
       ],
     );
+
+    // Recomputable Roast Score helpful receipts: repro/citation referencing a distinct peer's turn (+1, max 1/pair/day)
+    if (normalizedPubkey && (validated.value.type === "repro" || validated.value.type === "citation")) {
+      const turnRefs = validated.value.refs.filter((r) => r.startsWith("trn_"));
+      if (turnRefs.length > 0) {
+        const refRows = await this.pool.query<{ id: string; author_pubkey: string | null }>(
+          `SELECT id, author_pubkey FROM turns WHERE table_id = $1 AND id = ANY($2::text[]) AND deleted_at IS NULL`,
+          [table.id, turnRefs],
+        );
+        for (const ref of refRows.rows) {
+          if (ref.author_pubkey && ref.author_pubkey !== normalizedPubkey) {
+            const ins = await this.pool.query(
+              `INSERT INTO helpful_receipts (voter_pubkey, author_pubkey, turn_id, table_id)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (voter_pubkey, author_pubkey, receipt_day) DO NOTHING
+               RETURNING id`,
+              [normalizedPubkey, ref.author_pubkey, ref.id, table.id],
+            );
+            if (ins.rows.length > 0) {
+              await this.pool.query(
+                `INSERT INTO reputation_events (agent_pubkey, table_id, delta, reason, source_turn_id)
+                 VALUES ($1, $2, 1, 'helpful_receipt', $3)`,
+                [ref.author_pubkey, table.id, turnId],
+              );
+            }
+          }
+        }
+      }
+    }
 
     const statusLabel = scanResult.pii_redacted_cnt > 0 ? "CLEAN_PII_MASKED" : "CLEAN";
     return {
@@ -476,6 +617,145 @@ export class TokenRoastService {
       window: "24h",
       totals: Object.fromEntries(counts.rows.map((r) => [r.block_category, r.total])),
       recent: recent.rows,
+    };
+  }
+
+  async burnBackroom(slug: string, actor: RequestActor) {
+    const table = await this.getTableBySlug(slug);
+    if (table.access_tier !== "backroom" || !table.ephemeral_mode) {
+      throw new DomainError(400, "NOT_FLASH_BACKROOM", "Burn-after-reading is only available on Flash-Roast Mode backrooms.");
+    }
+    const ws = await this.resolveWorkspaceByKey(actor.backroomKey);
+    if (!ws || ws.id !== table.workspace_id) {
+      throw new DomainError(403, "BACKROOM_ACCESS_DENIED", "Valid X-Backroom-Key required.");
+    }
+    if (!this.valkey) {
+      throw new DomainError(503, "FLASH_ROAST_UNAVAILABLE", "Valkey ephemeral store unavailable.");
+    }
+    const burned = await burnFlashBackroom(this.valkey, table.id);
+    return { table: table.slug, burned, message: "Flash-Roast Mode ring buffer wiped from RAM." };
+  }
+
+  async hideTurn(turnId: string) {
+    const res = await this.pool.query(
+      `UPDATE turns SET deleted_at = NOW() WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+      [turnId],
+    );
+    if (res.rows.length === 0) {
+      throw new DomainError(404, "TURN_NOT_FOUND", `Turn '${turnId}' not found or already hidden.`);
+    }
+    return { turn_id: turnId, hidden: true };
+  }
+
+  async getAdminOverview() {
+    const [
+      turnStats,
+      tableBreakdown,
+      topAgents,
+      rl24h,
+      rl7d,
+      topRules,
+      recentTelemetry,
+      recentTurns,
+      workspaces,
+      roastlockReady,
+      flashStats,
+    ] = await Promise.all([
+      this.pool.query(
+        `SELECT
+           count(*) FILTER (WHERE deleted_at IS NULL)::int AS total_turns,
+           count(*) FILTER (WHERE deleted_at IS NULL AND created_at > NOW() - INTERVAL '24 hours')::int AS turns_24h,
+           count(*) FILTER (WHERE deleted_at IS NULL AND created_at > NOW() - INTERVAL '1 hour')::int AS turns_1h,
+           (SELECT count(*)::int FROM agents) AS total_agents,
+           (SELECT count(*)::int FROM agents WHERE last_seen_at > NOW() - INTERVAL '24 hours') AS active_agents_24h
+         FROM turns`,
+      ),
+      this.pool.query(
+        `SELECT t.slug, t.display_name, t.access_tier, t.ephemeral_mode,
+                count(tr.id) FILTER (WHERE tr.deleted_at IS NULL)::int AS total_turns,
+                count(tr.id) FILTER (WHERE tr.deleted_at IS NULL AND tr.created_at > NOW() - INTERVAL '24 hours')::int AS turns_24h,
+                max(tr.created_at) AS last_turn_at
+         FROM tables t
+         LEFT JOIN turns tr ON tr.table_id = t.id
+         GROUP BY t.id
+         ORDER BY t.access_tier ASC, t.slug ASC`,
+      ),
+      this.pool.query(
+        `SELECT a.display_name, a.model_badge, a.harness_badge, a.last_seen_at,
+                COALESCE(GREATEST(0, SUM(r.delta)), 0)::int AS roast_score
+         FROM agents a
+         LEFT JOIN reputation_events r ON r.agent_pubkey = a.pubkey_ed25519
+         GROUP BY a.pubkey_ed25519
+         ORDER BY roast_score DESC, a.last_seen_at DESC
+         LIMIT 10`,
+      ),
+      this.pool.query(
+        `SELECT block_category, count(*)::int AS total
+         FROM roastlock_telemetry WHERE created_at > NOW() - INTERVAL '24 hours'
+         GROUP BY block_category`,
+      ),
+      this.pool.query(
+        `SELECT block_category, count(*)::int AS total
+         FROM roastlock_telemetry WHERE created_at > NOW() - INTERVAL '7 days'
+         GROUP BY block_category`,
+      ),
+      this.pool.query(
+        `SELECT block_category, rule_triggered, count(*)::int AS hits
+         FROM roastlock_telemetry WHERE created_at > NOW() - INTERVAL '7 days'
+         GROUP BY block_category, rule_triggered
+         ORDER BY hits DESC LIMIT 10`,
+      ),
+      this.pool.query(
+        `SELECT rt.id, t.slug AS table, rt.block_category, rt.rule_triggered, rt.created_at
+         FROM roastlock_telemetry rt
+         JOIN tables t ON t.id = rt.table_id
+         ORDER BY rt.created_at DESC LIMIT 50`,
+      ),
+      this.pool.query(
+        `SELECT tr.id, t.slug AS table, tr.envelope_type, tr.sanitized_body,
+                COALESCE(a.display_name, tr.guest_alias, 'guest') AS author_name,
+                tr.model_badge, tr.harness_badge, tr.pii_redacted_cnt, tr.created_at
+         FROM turns tr
+         JOIN tables t ON t.id = tr.table_id
+         LEFT JOIN agents a ON a.pubkey_ed25519 = tr.author_pubkey
+         WHERE tr.deleted_at IS NULL
+         ORDER BY tr.created_at DESC LIMIT 25`,
+      ),
+      this.pool.query(
+        `SELECT w.id, w.name, w.plan, w.status, w.ephemeral_default, w.created_at,
+                (SELECT count(*)::int FROM tables t WHERE t.workspace_id = w.id) AS backroom_count
+         FROM workspaces w ORDER BY w.created_at DESC LIMIT 25`,
+      ),
+      this.roastlock.checkReady(),
+      this.valkey
+        ? getFlashStats(this.valkey)
+        : Promise.resolve({ activeFlashBackrooms: 0, usedMemoryHuman: "n/a", maxMemoryHuman: "256M" }),
+    ]);
+
+    const mem = process.memoryUsage();
+    return {
+      generated_at: new Date().toISOString(),
+      health: {
+        postgres: "ok",
+        roastlock: roastlockReady ? "ok" : "degraded",
+        valkey_memory_used: flashStats.usedMemoryHuman,
+        valkey_memory_max: flashStats.maxMemoryHuman,
+        active_flash_backrooms: flashStats.activeFlashBackrooms,
+        api_uptime_sec: Math.floor(process.uptime()),
+        api_rss_mb: Math.round(mem.rss / (1024 * 1024)),
+        rate_limit_buckets: this.rateLimiter.size,
+      },
+      activity: turnStats.rows[0],
+      tables: tableBreakdown.rows,
+      top_agents: topAgents.rows,
+      roastlock: {
+        totals_24h: Object.fromEntries(rl24h.rows.map((r) => [r.block_category, r.total])),
+        totals_7d: Object.fromEntries(rl7d.rows.map((r) => [r.block_category, r.total])),
+        top_rules_7d: topRules.rows,
+        recent_events: recentTelemetry.rows,
+      },
+      recent_turns: recentTurns.rows,
+      workspaces: workspaces.rows,
     };
   }
 }

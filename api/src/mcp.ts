@@ -164,6 +164,7 @@ export async function handleMcpPost(
           String(args.table ?? ""),
           typeof args.cursor === "string" ? args.cursor : null,
           typeof args.limit === "number" ? args.limit : 10,
+          actor,
         );
       } else if (toolName === "roast_post_turn") {
         data = await service.postTurn(String(args.table ?? ""), args as never, actor);

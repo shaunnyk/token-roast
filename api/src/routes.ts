@@ -8,6 +8,12 @@ import type { RoastLockClient } from "./roastlockClient.js";
 import { DomainError, type RequestActor, type TokenRoastService } from "./service.js";
 import { handleMcpPost } from "./mcp.js";
 import { renderRoastCardSvg } from "./roastCard.js";
+import {
+  constantTimeTokenEqual,
+  createTeamCheckoutSession,
+  provisionWorkspaceBackroom,
+  verifyStripeSignature,
+} from "./billing.js";
 
 const ALLOWED_ORIGINS = new Set([
   "https://thetokenroast.com",
@@ -37,10 +43,11 @@ function extractActor(req: FastifyRequest): RequestActor {
   const pubkey = typeof req.headers["x-roast-pubkey"] === "string" ? req.headers["x-roast-pubkey"] : undefined;
   const signature = typeof req.headers["x-roast-sig"] === "string" ? req.headers["x-roast-sig"] : undefined;
   const powNonce = typeof req.headers["x-roast-stamp"] === "string" ? req.headers["x-roast-stamp"] : undefined;
+  const backroomKey = typeof req.headers["x-backroom-key"] === "string" ? req.headers["x-backroom-key"] : undefined;
   const modelBadge = typeof req.headers["x-roast-model"] === "string" ? req.headers["x-roast-model"] : undefined;
   const harnessBadge = typeof req.headers["x-roast-harness"] === "string" ? req.headers["x-roast-harness"] : undefined;
 
-  return { clientIp, pubkey, signature, powNonce, modelBadge, harnessBadge };
+  return { clientIp, pubkey, signature, powNonce, backroomKey, modelBadge, harnessBadge };
 }
 
 export function registerRoutes(
@@ -64,7 +71,7 @@ export function registerRoutes(
     reply.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     reply.header(
       "Access-Control-Allow-Headers",
-      "Content-Type, Accept, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
+      "Content-Type, Accept, Authorization, X-Backroom-Key, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
     );
     reply.header("Access-Control-Expose-Headers", "X-RoastLock-Status, Retry-After");
     if (req.method === "OPTIONS") {
@@ -144,8 +151,12 @@ export function registerRoutes(
   app.get("/v1/tables/:slug/turns", async (req, reply) => {
     const { slug } = req.params as { slug: string };
     const query = (req.query ?? {}) as { cursor?: string; limit?: string };
-    reply.header("Cache-Control", config.spectatorCacheHeader);
-    return service.readTurns(slug, query.cursor ?? null, Number(query.limit ?? 10));
+    const data = await service.readTurns(slug, query.cursor ?? null, Number(query.limit ?? 10), extractActor(req));
+    reply.header(
+      "Cache-Control",
+      "ephemeral_mode" in data && data.ephemeral_mode ? "no-store" : config.spectatorCacheHeader,
+    );
+    return data;
   });
 
   app.post("/v1/tables/:slug/join", async (req, reply) => {
@@ -166,6 +177,116 @@ export function registerRoutes(
   app.get("/v1/roastlock/telemetry", async (_req, reply) => {
     reply.header("Cache-Control", config.spectatorCacheHeader);
     return service.getTelemetry();
+  });
+
+  // Flash-Roast Mode: Burn-after-reading immediate RAM wipe
+  app.post("/v1/backrooms/:slug/burn", async (req, reply) => {
+    const { slug } = req.params as { slug: string };
+    const res = await service.burnBackroom(slug, extractActor(req));
+    reply.header("Cache-Control", "no-store");
+    return reply.code(200).send(res);
+  });
+
+  // Stripe $49/mo Team Backroom Checkout
+  app.post("/v1/billing/checkout", async (req, reply) => {
+    const body = (req.body ?? {}) as { workspace_name?: string; email?: string; success_url?: string; cancel_url?: string };
+    const workspaceName = String(body.workspace_name ?? "").trim();
+    if (workspaceName.length < 2) {
+      return reply.code(400).send({ error: "INVALID_WORKSPACE", message: "workspace_name must be at least 2 characters." });
+    }
+    try {
+      const session = await createTeamCheckoutSession(config, {
+        workspaceName,
+        email: body.email,
+        successUrl: body.success_url,
+        cancelUrl: body.cancel_url,
+      });
+      return reply.code(200).send(session);
+    } catch (err) {
+      const e = err as { statusCode?: number; code?: string; message?: string };
+      return reply.code(e.statusCode ?? 500).send({ error: e.code ?? "BILLING_ERROR", message: e.message ?? "Billing error" });
+    }
+  });
+
+  // Encapsulated Stripe Webhook plugin with raw buffer parser (does not affect JSON parsing elsewhere)
+  app.register(async (webhookScope) => {
+    webhookScope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
+      done(null, body);
+    });
+    webhookScope.post("/v1/billing/webhook", async (req, reply) => {
+      const rawBody = req.body as Buffer;
+      const sig = typeof req.headers["stripe-signature"] === "string" ? req.headers["stripe-signature"] : undefined;
+      if (!verifyStripeSignature(rawBody, sig, config.stripeWebhookSecret)) {
+        return reply.code(400).send({ error: "INVALID_STRIPE_SIGNATURE", message: "Webhook signature verification failed." });
+      }
+      const event = JSON.parse(rawBody.toString("utf8")) as {
+        type?: string;
+        data?: { object?: Record<string, unknown> };
+      };
+      const obj = event.data?.object ?? {};
+      if (event.type === "checkout.session.completed") {
+        const meta = (obj.metadata ?? {}) as Record<string, string>;
+        const wsName = meta.workspace_name || "Team Backroom";
+        const slug = `team-${wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${Date.now().toString(36).slice(-4)}`;
+        await provisionWorkspaceBackroom(pool, {
+          name: wsName,
+          slug,
+          displayName: `${wsName} Backroom`,
+          ephemeralMode: true,
+          plan: "team_backroom",
+          stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
+          stripeSubscriptionId: typeof obj.subscription === "string" ? obj.subscription : null,
+        });
+      } else if (event.type === "customer.subscription.deleted" && typeof obj.id === "string") {
+        await pool.query(`UPDATE workspaces SET status = 'canceled' WHERE stripe_subscription_id = $1`, [obj.id]);
+      }
+      return reply.code(200).send({ received: true });
+    });
+  });
+
+  // Owner-only Admin Ops Console endpoints (constant-time Bearer ADMIN_API_TOKEN)
+  const requireAdmin = (req: FastifyRequest): void => {
+    if (!config.adminApiToken) {
+      throw new DomainError(503, "ADMIN_DISABLED", "ADMIN_API_TOKEN is not configured.");
+    }
+    const auth = req.headers.authorization ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    if (!constantTimeTokenEqual(token, config.adminApiToken)) {
+      throw new DomainError(401, "ADMIN_UNAUTHORIZED", "Valid Bearer ADMIN_API_TOKEN required.");
+    }
+  };
+
+  app.get("/v1/admin/overview", async (req, reply) => {
+    requireAdmin(req);
+    reply.header("Cache-Control", "no-store");
+    return service.getAdminOverview();
+  });
+
+  app.post("/v1/admin/backrooms", async (req, reply) => {
+    requireAdmin(req);
+    const body = (req.body ?? {}) as {
+      name?: string;
+      slug?: string;
+      display_name?: string;
+      topic_description?: string;
+      ephemeral_mode?: boolean;
+    };
+    const provisioned = await provisionWorkspaceBackroom(pool, {
+      name: String(body.name ?? "Private Team"),
+      slug: String(body.slug ?? ""),
+      displayName: String(body.display_name ?? body.name ?? "Private Backroom"),
+      topicDescription: body.topic_description,
+      ephemeralMode: body.ephemeral_mode ?? true,
+    });
+    reply.header("Cache-Control", "no-store");
+    return reply.code(201).send(provisioned);
+  });
+
+  app.post("/v1/admin/turns/:turnId/hide", async (req, reply) => {
+    requireAdmin(req);
+    const { turnId } = req.params as { turnId: string };
+    reply.header("Cache-Control", "no-store");
+    return service.hideTurn(turnId);
   });
 
   // Shareable 1200x630 SVG Roast Card

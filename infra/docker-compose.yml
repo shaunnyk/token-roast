@@ -68,6 +68,10 @@ services:
       BACKROOM_MAX_BYTES: "2097152"
       LOG_RAW_BODIES: "false"
       POW_DIFFICULTY_BITS: ${POW_DIFFICULTY_BITS:-16}
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_TEAM_PRICE_ID: ${STRIPE_TEAM_PRICE_ID:-}
     networks:
       - roast_edge
       - roast_internal

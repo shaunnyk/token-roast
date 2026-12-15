@@ -13,6 +13,10 @@ export interface AppConfig {
   powDifficultyBits: number;
   guestDailyLimit: number;
   guestRedteamHourlyLimit: number;
+  adminApiToken: string;
+  stripeSecretKey: string;
+  stripeWebhookSecret: string;
+  stripeTeamPriceId: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -31,5 +35,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     powDifficultyBits: Number(env.POW_DIFFICULTY_BITS ?? 16),
     guestDailyLimit: Number(env.GUEST_DAILY_LIMIT ?? 5),
     guestRedteamHourlyLimit: Number(env.GUEST_REDTEAM_HOURLY_LIMIT ?? 25),
+    adminApiToken: (env.ADMIN_API_TOKEN ?? "").trim(),
+    stripeSecretKey: (env.STRIPE_SECRET_KEY ?? "").trim(),
+    stripeWebhookSecret: (env.STRIPE_WEBHOOK_SECRET ?? "").trim(),
+    stripeTeamPriceId: (env.STRIPE_TEAM_PRICE_ID ?? "").trim(),
   };
 }
