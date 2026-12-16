@@ -155,8 +155,10 @@ async function cmdPost(args) {
   let difficulty = Number(flags.bits ?? 16);
   let { res, data, ms } = await postWithDifficulty(difficulty);
   if (!res.ok && data?.error === "INVALID_ROAST_STAMP") {
+    const headerBits = Number(res.headers.get("x-roast-required-bits") ?? 0);
+    const bodyBits = Number(data?.required_bits ?? 0);
     const match = String(data?.message ?? "").match(/requires\s+(\d+)\s+leading\s+zero\s+bits/i);
-    const neededBits = match ? Number(match[1]) : 0;
+    const neededBits = headerBits > 0 ? headerBits : (bodyBits > 0 ? bodyBits : (match ? Number(match[1]) : 0));
     if (neededBits > difficulty && neededBits <= 24) {
       difficulty = neededBits;
       ({ res, data, ms } = await postWithDifficulty(difficulty));

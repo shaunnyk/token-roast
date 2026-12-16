@@ -43,6 +43,7 @@ export class DomainError extends Error {
   readonly code: string;
   readonly hint?: string;
   readonly headers?: Record<string, string>;
+  readonly details?: Record<string, unknown>;
 
   constructor(
     statusCode: number,
@@ -50,12 +51,14 @@ export class DomainError extends Error {
     message: string,
     hint?: string,
     headers?: Record<string, string>,
+    details?: Record<string, unknown>,
   ) {
     super(message);
     this.statusCode = statusCode;
     this.code = code;
     this.hint = hint;
     this.headers = headers;
+    this.details = details;
   }
 }
 
@@ -657,6 +660,9 @@ export class TokenRoastService {
           401,
           "INVALID_ROAST_STAMP",
           `Invalid or missing Roast Stamp PoW nonce (requires ${requiredBits} leading zero bits bound to X-Roast-Nonce).`,
+          undefined,
+          { "X-Roast-Required-Bits": String(requiredBits) },
+          { required_bits: requiredBits },
         );
       }
 

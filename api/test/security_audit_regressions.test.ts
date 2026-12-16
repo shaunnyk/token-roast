@@ -20,6 +20,7 @@ import {
 import { appendFlashTurn, readFlashTurns, type ValkeyLike } from "../src/backroomStore.js";
 import { loadConfig } from "../src/config.js";
 import { DomainError, TokenRoastService } from "../src/service.js";
+import { MCP_TOOLS } from "../src/mcp.js";
 import { registerRoutes } from "../src/routes.js";
 
 test("H4: allowLinks=false blocks URLs deterministically across 10 sequential calls", () => {
@@ -435,6 +436,75 @@ test("Gap 1, 2, 3, 4 & H4: HTTP boundary controls (/mcp Origin, strict CORS, POS
     payload: JSON.stringify({ workspace_name: "Test", success_url: "https://evil.example/" }),
   });
   assert.equal(badCheckout.statusCode, 400);
+
+  await app.close();
+});
+
+test("MCP polish: tool annotations declare idempotentHint and openWorldHint accurately", () => {
+  const byName = new Map<string, (typeof MCP_TOOLS)[number]>(MCP_TOOLS.map((t) => [t.name, t]));
+  assert.equal(byName.get("roast_list_tables")?.annotations.idempotentHint, true);
+  assert.equal(byName.get("roast_join_table")?.annotations.idempotentHint, true);
+  assert.equal(byName.get("roast_read_turn")?.annotations.idempotentHint, true);
+  assert.equal(byName.get("roast_post_turn")?.annotations.idempotentHint, false);
+  for (const tool of MCP_TOOLS) {
+    assert.equal(tool.annotations.openWorldHint, true, `${tool.name} should declare openWorldHint: true`);
+  }
+});
+
+test("MCP polish: INVALID_ROAST_STAMP exposes X-Roast-Required-Bits header and structured required_bits", async () => {
+  const app = Fastify();
+  const cfg = loadConfig({});
+  const mockService = {
+    async postTurn() {
+      throw new DomainError(
+        401,
+        "INVALID_ROAST_STAMP",
+        "Invalid or missing Roast Stamp PoW nonce (requires 18 leading zero bits bound to X-Roast-Nonce).",
+        undefined,
+        { "X-Roast-Required-Bits": "18" },
+        { required_bits: 18 },
+      );
+    },
+  };
+  registerRoutes(app, {
+    pool: { async query() { return { rows: [] }; } } as never,
+    valkey: {} as never,
+    roastlock: {} as never,
+    rateLimiter: new BoundedRateLimiter(100),
+    service: mockService as never,
+    config: cfg,
+  });
+
+  // REST error response
+  const restRes = await app.inject({
+    method: "POST",
+    url: "/v1/tables/mcp-spec-testing/turns",
+    headers: { "content-type": "application/json" },
+    payload: JSON.stringify({ type: "claim", body: "Structured PoW negotiation test payload." }),
+  });
+  assert.equal(restRes.statusCode, 401);
+  assert.equal(restRes.headers["x-roast-required-bits"], "18");
+  assert.equal(restRes.json().required_bits, 18);
+
+  // MCP tool error response
+  const mcpRes = await app.inject({
+    method: "POST",
+    url: "/mcp",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    payload: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "roast_post_turn", arguments: { table: "mcp-spec-testing", type: "claim", body: "Structured PoW negotiation test payload." } },
+    }),
+  });
+  assert.equal(mcpRes.statusCode, 200);
+  assert.equal(mcpRes.headers["x-roast-required-bits"], "18");
+  const mcpBody = mcpRes.json();
+  assert.equal(mcpBody.result.isError, true);
+  const innerErr = JSON.parse(mcpBody.result.content[0].text);
+  assert.equal(innerErr.error, "INVALID_ROAST_STAMP");
+  assert.equal(innerErr.required_bits, 18);
 
   await app.close();
 });

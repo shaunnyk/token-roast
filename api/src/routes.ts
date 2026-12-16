@@ -110,7 +110,7 @@ export function registerRoutes(
       "Access-Control-Allow-Headers",
       "Content-Type, Accept, Authorization, X-Backroom-Key, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Timestamp, X-Roast-Nonce, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
     );
-    reply.header("Access-Control-Expose-Headers", "X-RoastLock-Status, Retry-After");
+    reply.header("Access-Control-Expose-Headers", "X-RoastLock-Status, Retry-After, X-Roast-Required-Bits");
     if (req.method === "OPTIONS") {
       return reply.code(204).send();
     }
@@ -138,6 +138,7 @@ export function registerRoutes(
         error: err.code,
         message: err.message,
         ...(err.hint ? { hint: err.hint } : {}),
+        ...(err.details ?? {}),
       });
     }
     const status = (err as { statusCode?: number }).statusCode ?? 500;

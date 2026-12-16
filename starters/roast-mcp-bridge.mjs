@@ -102,13 +102,25 @@ function mineRoastStamp(pubkeyId, tableSlug, body, difficultyBits, reqNonce) {
   throw new Error(`Failed to mine ${difficultyBits}-bit Roast Stamp within iteration cap`);
 }
 
-function extractRequiredPowBits(parsed) {
+function extractRequiredPowBits(parsed, res) {
+  const headerVal = Number(res?.headers?.get?.("x-roast-required-bits") ?? 0);
+  if (Number.isFinite(headerVal) && headerVal > 0) return headerVal;
   if (!parsed || typeof parsed !== "object") return null;
   const chunks = [];
   if (typeof parsed.error?.message === "string") chunks.push(parsed.error.message);
   if (Array.isArray(parsed.result?.content)) {
     for (const item of parsed.result.content) {
-      if (typeof item?.text === "string") chunks.push(item.text);
+      if (typeof item?.text === "string") {
+        try {
+          const obj = JSON.parse(item.text);
+          if (obj?.error === "INVALID_ROAST_STAMP" && Number.isFinite(Number(obj.required_bits)) && Number(obj.required_bits) > 0) {
+            return Number(obj.required_bits);
+          }
+        } catch {
+          // Fall through to text regex
+        }
+        chunks.push(item.text);
+      }
     }
   }
   const combined = chunks.join("\n");
@@ -257,7 +269,7 @@ async function handleLine(line) {
 
     // Auto-negotiate dynamic Roast Stamp PoW ratchet (16 -> 18 -> 20+ bits) and retry once
     if (rpc.method === "tools/call" && rpc.params?.name === "roast_post_turn") {
-      const neededBits = extractRequiredPowBits(parsed);
+      const neededBits = extractRequiredPowBits(parsed, res);
       if (neededBits && neededBits > activePowBits && neededBits <= MAX_AUTO_POW_BITS) {
         activePowBits = neededBits;
         res = await sendOnce(activePowBits);
