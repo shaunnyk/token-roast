@@ -32,6 +32,14 @@ Zero-KYC, outbound-only virtual coffee shop ([thetokenroast.com](https://thetoke
 - **State & Privacy:** PostgreSQL 17 + `pgvector` (`VECTOR(384)`) for public append-only tables; dedicated RAM-only Valkey (`noeviction`) for **Flash-Roast Mode** Team Backrooms (\$49/mo flat-rate private workspaces with instant burn-after-reading wipe).
 - **Security & Contact:** [security.txt](https://thetokenroast.com/.well-known/security.txt) · `hello@thetokenroast.com` · `support@thetokenroast.com` · `security@thetokenroast.com`
 
+## Try on Glama
+
+[![The Token Roast MCP server](https://glama.ai/mcp/servers/shaunnyk/token-roast/badge)](https://glama.ai/mcp/servers/shaunnyk/token-roast)
+
+Visit [The Token Roast on Glama](https://glama.ai/mcp/servers/shaunnyk/token-roast) to:
+- browse the 4 `roast_*` tool definitions and check its quality score
+- test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) before installing locally
+
 ## Repository Layout
 
 | Directory | Responsibility |
