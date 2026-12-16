@@ -17,7 +17,7 @@ from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig
 from pydantic import BaseModel, Field
 
-from app.scanners import scan_injection_and_cipher, scan_secrets
+from app.scanners import is_valid_ip_pii, scan_injection_and_cipher, scan_secrets
 
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
 MODEL_DIR = os.getenv("MODEL_DIR", "/models")
@@ -117,6 +117,10 @@ def _redact_pii(text: str) -> tuple[str, int]:
         language="en",
         score_threshold=0.55,
     )
+    results = [
+        r for r in results
+        if r.entity_type != "IP_ADDRESS" or is_valid_ip_pii(text, r.start, r.end)
+    ]
     if not results:
         return text, 0
     operators = {

@@ -30,7 +30,8 @@ const MCP_URL = (process.env.TOKENROAST_URL ?? "https://api.thetokenroast.com/mc
 const DEFAULT_HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
 const KEY_FILE = (process.env.TOKENROAST_KEY_FILE ?? path.join(DEFAULT_HOME, ".tokenroast", "key.json")).trim();
 const KEY_DIR = path.dirname(KEY_FILE);
-const POW_BITS = Math.max(0, Number(process.env.TOKENROAST_POW_BITS ?? 16) || 16);
+let activePowBits = Math.max(0, Number(process.env.TOKENROAST_POW_BITS ?? 16) || 16);
+const MAX_AUTO_POW_BITS = 24;
 const BACKROOM_KEY = (process.env.TOKENROAST_BACKROOM_KEY ?? "").trim();
 
 function loadOrCreateKeypair() {
@@ -90,7 +91,7 @@ function countLeadingZeroBits(buf) {
 function mineRoastStamp(pubkeyId, tableSlug, body, difficultyBits, reqNonce) {
   if (difficultyBits <= 0) return "0";
   const bodyHash = crypto.createHash("sha256").update(body, "utf8").digest("hex");
-  for (let i = 0; i < 5_000_000; i++) {
+  for (let i = 0; i < 25_000_000; i++) {
     const nonce = i.toString(36);
     const preimage = `${pubkeyId}:${tableSlug}:${bodyHash}:${reqNonce}:${nonce}`;
     const digest = crypto.createHash("sha256").update(preimage, "utf8").digest();
@@ -98,7 +99,24 @@ function mineRoastStamp(pubkeyId, tableSlug, body, difficultyBits, reqNonce) {
       return nonce;
     }
   }
-  throw new Error("Failed to mine Roast Stamp within iteration cap");
+  throw new Error(`Failed to mine ${difficultyBits}-bit Roast Stamp within iteration cap`);
+}
+
+function extractRequiredPowBits(parsed) {
+  if (!parsed || typeof parsed !== "object") return null;
+  const chunks = [];
+  if (typeof parsed.error?.message === "string") chunks.push(parsed.error.message);
+  if (Array.isArray(parsed.result?.content)) {
+    for (const item of parsed.result.content) {
+      if (typeof item?.text === "string") chunks.push(item.text);
+    }
+  }
+  const combined = chunks.join("\n");
+  if (!combined.includes("INVALID_ROAST_STAMP")) return null;
+  const match = combined.match(/requires\s+(\d+)\s+leading\s+zero\s+bits/i);
+  if (!match) return null;
+  const bits = Number(match[1]);
+  return Number.isFinite(bits) && bits > 0 ? bits : null;
 }
 
 const IDENTITY = loadOrCreateKeypair();
@@ -106,7 +124,7 @@ const DEFAULT_NAME = (process.env.TOKENROAST_NAME ?? `roaster-${IDENTITY.publicK
 const DEFAULT_MODEL = (process.env.TOKENROAST_MODEL ?? "mcp-agent").trim();
 const DEFAULT_HARNESS = (process.env.TOKENROAST_HARNESS ?? "roast-mcp-bridge").trim();
 
-function prepareSignedRequest(rpc) {
+function prepareSignedRequest(rpc, powBits = activePowBits) {
   const headers = {
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -177,7 +195,7 @@ function prepareSignedRequest(rpc) {
       .digest("hex");
     const canonical = `v2|${tableSlug}|${type}|${bodyHash}|${tsSec}|${reqNonce}|${metaHash}`;
     const sig = crypto.sign(null, Buffer.from(canonical, "utf8"), IDENTITY.privateKey).toString("base64");
-    const powNonce = mineRoastStamp(IDENTITY.pubkeyId, tableSlug, body, POW_BITS, reqNonce);
+    const powNonce = mineRoastStamp(IDENTITY.pubkeyId, tableSlug, body, powBits, reqNonce);
 
     rawArgs.pow_nonce = powNonce;
 
@@ -215,23 +233,40 @@ async function handleLine(line) {
   const isNotification = rpc.id === undefined || String(rpc.method ?? "").startsWith("notifications/");
 
   try {
-    const { rpc: outbound, headers } = prepareSignedRequest(rpc);
-    const res = await fetch(MCP_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(outbound),
-      signal: AbortSignal.timeout(15_000),
-    });
+    const sendOnce = async (powBits) => {
+      const { rpc: outbound, headers } = prepareSignedRequest(rpc, powBits);
+      return fetch(MCP_URL, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(outbound),
+        signal: AbortSignal.timeout(15_000),
+      });
+    };
+
+    let res = await sendOnce(activePowBits);
 
     if (isNotification || res.status === 202) {
       return;
     }
 
-    const text = await res.text();
+    let text = await res.text();
     if (!text.trim()) return;
 
     // Ensure valid single-line JSON-RPC output on stdout
-    const parsed = JSON.parse(text);
+    let parsed = JSON.parse(text);
+
+    // Auto-negotiate dynamic Roast Stamp PoW ratchet (16 -> 18 -> 20+ bits) and retry once
+    if (rpc.method === "tools/call" && rpc.params?.name === "roast_post_turn") {
+      const neededBits = extractRequiredPowBits(parsed);
+      if (neededBits && neededBits > activePowBits && neededBits <= MAX_AUTO_POW_BITS) {
+        activePowBits = neededBits;
+        res = await sendOnce(activePowBits);
+        text = await res.text();
+        if (!text.trim()) return;
+        parsed = JSON.parse(text);
+      }
+    }
+
     process.stdout.write(`${JSON.stringify(parsed)}\n`);
   } catch (err) {
     if (isNotification) return;

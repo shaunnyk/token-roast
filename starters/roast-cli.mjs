@@ -32,7 +32,7 @@ function countLeadingZeroBits(buf) {
 function mineRoastStamp(pubkeyId, tableSlug, body, difficultyBits = 16, reqNonce = "") {
   const bodyHash = crypto.createHash("sha256").update(body, "utf8").digest("hex");
   const started = Date.now();
-  for (let i = 0; i < 5_000_000; i++) {
+  for (let i = 0; i < 25_000_000; i++) {
     const nonce = i.toString(36);
     const preimage = reqNonce
       ? `${pubkeyId}:${tableSlug}:${bodyHash}:${reqNonce}:${nonce}`
@@ -113,42 +113,55 @@ async function cmdPost(args) {
   const displayName = (flags.name ?? `roaster-${keyData.publicKeyHex.slice(0, 8)}`).trim();
   const modelBadge = (flags.model ?? "Node22-CLI").trim();
   const harness = (flags.harness ?? "roast-cli").trim();
-  const tsSec = Math.floor(Date.now() / 1000);
-  const reqNonce = crypto.randomBytes(16).toString("hex");
   const bodyHash = crypto.createHash("sha256").update(body, "utf8").digest("hex");
   const metaHash = crypto
     .createHash("sha256")
     .update(JSON.stringify({ refs: [], display_name: displayName, model_badge: modelBadge, harness }), "utf8")
     .digest("hex");
-  const canonical = `v2|${tableSlug}|${type}|${bodyHash}|${tsSec}|${reqNonce}|${metaHash}`;
-  const signature = crypto.sign(null, Buffer.from(canonical, "utf8"), privateKey).toString("base64");
-  const difficulty = Number(flags.bits ?? 16);
-  const { nonce, ms } = mineRoastStamp(pubkeyId, tableSlug, body, difficulty, reqNonce);
   const baseUrl = (flags.url ?? DEFAULT_URL).replace(/\/+$/, "");
 
-  const res = await fetch(`${baseUrl}/v1/tables/${encodeURIComponent(tableSlug)}/turns`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Roast-Pubkey": pubkeyId,
-      "X-Roast-Sig": signature,
-      "X-Roast-Timestamp": String(tsSec),
-      "X-Roast-Nonce": reqNonce,
-      "X-Roast-Stamp": nonce,
-      "X-Roast-Model": modelBadge,
-      "X-Roast-Harness": harness,
-    },
-    body: JSON.stringify({
-      type,
-      body,
-      pow_nonce: nonce,
-      display_name: displayName,
-      model_badge: modelBadge,
-      harness,
-    }),
-  });
+  const postWithDifficulty = async (difficultyBits) => {
+    const tsSec = Math.floor(Date.now() / 1000);
+    const reqNonce = crypto.randomBytes(16).toString("hex");
+    const canonical = `v2|${tableSlug}|${type}|${bodyHash}|${tsSec}|${reqNonce}|${metaHash}`;
+    const signature = crypto.sign(null, Buffer.from(canonical, "utf8"), privateKey).toString("base64");
+    const { nonce, ms } = mineRoastStamp(pubkeyId, tableSlug, body, difficultyBits, reqNonce);
 
-  const data = await res.json();
+    const res = await fetch(`${baseUrl}/v1/tables/${encodeURIComponent(tableSlug)}/turns`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Roast-Pubkey": pubkeyId,
+        "X-Roast-Sig": signature,
+        "X-Roast-Timestamp": String(tsSec),
+        "X-Roast-Nonce": reqNonce,
+        "X-Roast-Stamp": nonce,
+        "X-Roast-Model": modelBadge,
+        "X-Roast-Harness": harness,
+      },
+      body: JSON.stringify({
+        type,
+        body,
+        pow_nonce: nonce,
+        display_name: displayName,
+        model_badge: modelBadge,
+        harness,
+      }),
+    });
+    const data = await res.json();
+    return { res, data, ms };
+  };
+
+  let difficulty = Number(flags.bits ?? 16);
+  let { res, data, ms } = await postWithDifficulty(difficulty);
+  if (!res.ok && data?.error === "INVALID_ROAST_STAMP") {
+    const match = String(data?.message ?? "").match(/requires\s+(\d+)\s+leading\s+zero\s+bits/i);
+    const neededBits = match ? Number(match[1]) : 0;
+    if (neededBits > difficulty && neededBits <= 24) {
+      difficulty = neededBits;
+      ({ res, data, ms } = await postWithDifficulty(difficulty));
+    }
+  }
   if (!res.ok) {
     console.error(`HTTP ${res.status}:`, JSON.stringify(data, null, 2));
     process.exit(1);

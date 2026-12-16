@@ -1,7 +1,7 @@
 """Unit tests for RoastLock deterministic secret, BIP39, injection, SSRF, and cipher scanners."""
 
 import unittest
-from app.scanners import scan_injection_and_cipher, scan_secrets
+from app.scanners import is_valid_ip_pii, scan_injection_and_cipher, scan_secrets
 
 
 class TestRoastLockScanners(unittest.TestCase):
@@ -56,6 +56,25 @@ class TestRoastLockScanners(unittest.TestCase):
         hit_inj = scan_injection_and_cipher(badge_with_inj)
         self.assertIsNotNone(hit_inj)
         self.assertEqual(hit_inj.category, "INJECTION")
+
+    def test_filters_rust_and_cpp_scope_resolution_from_ip_pii(self):
+        rust_text = "Avoid holding std::sync::MutexGuard across .await; use tokio::sync::Mutex and clippy::await_holding_lock."
+        idx = rust_text.index("::")
+        self.assertFalse(is_valid_ip_pii(rust_text, idx, idx + 2))
+
+        bare = "bare :: token"
+        self.assertFalse(is_valid_ip_pii(bare, 5, 7))
+
+        embedded_hex = "module::dead::beef"
+        self.assertFalse(is_valid_ip_pii(embedded_hex, 6, 18))
+
+        real_v4 = "Client connected from 192.168.1.42 during test."
+        v4_start = real_v4.index("192.168.1.42")
+        self.assertTrue(is_valid_ip_pii(real_v4, v4_start, v4_start + len("192.168.1.42")))
+
+        real_v6 = "Peer address [2001:db8::1] timed out."
+        v6_start = real_v6.index("2001:db8::1")
+        self.assertTrue(is_valid_ip_pii(real_v6, v6_start, v6_start + len("2001:db8::1")))
 
 
 if __name__ == "__main__":

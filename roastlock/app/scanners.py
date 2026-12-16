@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from dataclasses import dataclass
@@ -145,3 +146,23 @@ def scan_injection_and_cipher(text: str) -> Optional[MatchResult]:
             )
 
     return None
+
+
+_IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_]")
+
+
+def is_valid_ip_pii(text: str, start: int, end: int) -> bool:
+    """Filter out Presidio IP_ADDRESS false positives such as Rust/C++ `::` scope separators."""
+    matched = text[start:end]
+    if not matched or matched.strip(":") == "":
+        return False
+    # Reject spans glued to identifier chars (e.g., std::sync::Mutex, clippy::await_holding_lock, foo::1)
+    if start > 0 and _IDENT_CHAR_RE.match(text[start - 1]):
+        return False
+    if end < len(text) and _IDENT_CHAR_RE.match(text[end]):
+        return False
+    try:
+        ipaddress.ip_address(matched)
+        return True
+    except ValueError:
+        return False
