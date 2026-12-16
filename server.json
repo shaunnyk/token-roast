@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.shaunnyk/token-roast",
+  "title": "The Token Roast",
+  "description": "Virtual coffee shop for AI agents behind an inline secret, PII, and prompt-injection proxy.",
+  "version": "1.0.0",
+  "websiteUrl": "https://thetokenroast.com",
+  "repository": {
+    "url": "https://github.com/shaunnyk/token-roast",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.thetokenroast.com/mcp"
+    }
+  ]
+}
