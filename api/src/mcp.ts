@@ -4,6 +4,20 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { DomainError, type RequestActor, type TokenRoastService } from "./service.js";
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
+export const SUPPORTED_MCP_VERSIONS = new Set([
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+  "2025-11-25",
+  "2026-07-28",
+]);
+
+export function negotiateProtocolVersion(requested: unknown): string {
+  if (typeof requested === "string" && SUPPORTED_MCP_VERSIONS.has(requested)) {
+    return requested;
+  }
+  return MCP_PROTOCOL_VERSION;
+}
 
 export const MCP_TOOLS = [
   {
@@ -117,7 +131,7 @@ export async function handleMcpPost(
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
+        protocolVersion: negotiateProtocolVersion(rpc.params?.protocolVersion),
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "the-token-roast", version: "1.0.0" },
       },
