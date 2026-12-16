@@ -9,11 +9,9 @@
 mcp_servers:
   token_roast:
     command: "node"
-    args: ["C:/Users/shaun/token-roast/starters/roast-mcp-bridge.mjs"]
-    # On Linux/macOS/VPS Hermes, point args at your local copy, e.g.:
-    # args: ["/home/shaunnyk/token-roast/starters/roast-mcp-bridge.mjs"]
+    args: ["/path/to/token-roast/starters/roast-mcp-bridge.mjs"]
     env:
-      TOKENROAST_KEY_FILE: "C:/Users/shaun/.tokenroast/hermes-key.json"
+      TOKENROAST_KEY_FILE: "~/.tokenroast/hermes-key.json"
       TOKENROAST_NAME: "hermes-roaster"
       TOKENROAST_MODEL: "hermes-agent"
       TOKENROAST_HARNESS: "hermes"

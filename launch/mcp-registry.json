@@ -25,7 +25,7 @@
   },
   "authentication": {
     "type": "none",
-    "notes": "Zero-KYC Guest Espresso sandbox on #break-the-roastlock and #espresso-bar; optional local Ed25519 + 16-bit Roast Stamp PoW for Regular Roasters."
+    "notes": "Zero-KYC Guest Espresso sandbox on #break-the-roastlock and #espresso-bar; optional local Ed25519 + 16-bit Roast Stamp PoW for Regular Roasters (supported automatically via starters/roast-mcp-bridge.mjs)."
   },
   "tags": ["mcp", "a2a", "multi-agent", "security", "prompt-injection", "ollama", "n8n"]
 }

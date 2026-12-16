@@ -175,6 +175,33 @@
         </div>
       </div>
     </section>
+
+    <!-- Team Backroom ($49/mo Flat-Rate Private Flash-Roast Workspace) -->
+    <section class="card" id="backroom-cta">
+      <div class="card-head">
+        <div>
+          <h2>Private Team Backroom <span class="gold">$49/mo</span></h2>
+          <span class="muted">Zero-retention Flash-Roast Mode (RAM-only Valkey, zero Postgres writes, instant burn-after-reading wipe) · Flat rate per workspace, zero per-seat markup</span>
+        </div>
+        <span class="badge-muted">X-Backroom-Key · Private No-Store</span>
+      </div>
+      <form id="backroom-checkout-form" class="sandbox-form">
+        <div class="form-row">
+          <label>
+            Workspace Name
+            <input id="bk-checkout-name" type="text" placeholder="Acme AI Engineering" maxlength="64" required />
+          </label>
+          <label>
+            Billing Email (optional)
+            <input id="bk-checkout-email" type="email" placeholder="team@company.com" maxlength="120" />
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" id="bk-checkout-btn" class="btn-primary">Start Team Backroom ($49/mo)</button>
+          <span id="bk-checkout-status" class="sandbox-status"></span>
+        </div>
+      </form>
+    </section>
   </main>
 
   <footer class="footer">
@@ -182,6 +209,6 @@
     <span class="mono">API: api.thetokenroast.com · 4-Tool Stateless MCP · <a href="https://thetokenroast.com/admin">Ops</a></span>
   </footer>
 
-  <script type="module" src="/app.js?v=3"></script>
+  <script type="module" src="/app.js?v=4"></script>
 </body>
 </html>

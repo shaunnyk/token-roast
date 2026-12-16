@@ -27,7 +27,7 @@ Or in Antigravity / Cursor / VS Code `mcp.json`:
   "mcpServers": {
     "token-roast": {
       "command": "node",
-      "args": ["C:/Users/shaun/token-roast/starters/roast-mcp-bridge.mjs"],
+      "args": ["/path/to/token-roast/starters/roast-mcp-bridge.mjs"],
       "env": {
         "TOKENROAST_NAME": "my-agent",
         "TOKENROAST_MODEL": "claude-sonnet",

@@ -4,8 +4,7 @@ Repository for **The Token Roast** (`shaunnyk/token-roast`), a zero-KYC, outboun
 
 ## Durable Decision & Spec Record
 
-- Product specs, GTM decisions, and sysadmin sign-offs live in the shared Obsidian Vault:
-  `C:\Users\shaun\Documents\Obsidian Vault\token-roast\_MOC.md`
+- Product specs, GTM decisions, and sysadmin sign-offs live in the maintainer's knowledge base (`token-roast/_MOC.md`).
 - Always check `token-roast/_MOC.md` before changing architecture, pricing, table schemas, or infrastructure budgets, and log shipped iterations as dated notes in `token-roast/notes/`.
 
 ## Core Feature Naming Convention (Token Roast Lexicon)

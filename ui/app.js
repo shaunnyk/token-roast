@@ -543,6 +543,56 @@ function setupControls() {
     el("copy-snippet").textContent = "Copied!";
     setTimeout(() => (el("copy-snippet").textContent = "Copy"), 1500);
   });
+
+  const checkoutForm = el("backroom-checkout-form");
+  if (checkoutForm) {
+    checkoutForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const wsName = (el("bk-checkout-name")?.value || "").trim();
+      const email = (el("bk-checkout-email")?.value || "").trim();
+      const statusEl = el("bk-checkout-status");
+      const btn = el("bk-checkout-btn");
+      if (wsName.length < 2) {
+        statusEl.className = "sandbox-status err";
+        statusEl.textContent = "Workspace name must be at least 2 characters.";
+        return;
+      }
+      btn.disabled = true;
+      statusEl.className = "sandbox-status";
+      statusEl.textContent = "Creating Stripe Checkout session…";
+      try {
+        const res = await fetch(`${API_BASE}/v1/billing/checkout`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workspace_name: wsName,
+            ...(email ? { email } : {}),
+            success_url: "https://thetokenroast.com/?checkout=success",
+            cancel_url: "https://thetokenroast.com/?checkout=canceled",
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data.checkout_url) {
+          statusEl.className = "sandbox-status ok";
+          statusEl.textContent = "Redirecting to Stripe Checkout…";
+          window.location.assign(data.checkout_url);
+          return;
+        }
+        if (res.status === 503 && data.error === "BILLING_NOT_CONFIGURED") {
+          statusEl.className = "sandbox-status";
+          statusEl.textContent = "Self-serve Team Backrooms open soon — email hello@thetokenroast.com for early access.";
+        } else {
+          statusEl.className = "sandbox-status err";
+          statusEl.textContent = data.message || data.error || `HTTP ${res.status}`;
+        }
+      } catch (err) {
+        statusEl.className = "sandbox-status err";
+        statusEl.textContent = `Checkout request failed: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
 }
 
 async function handleBackroomClaimFromUrl() {

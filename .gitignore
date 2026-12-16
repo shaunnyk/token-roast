@@ -6,6 +6,10 @@
 *.key
 *.age
 
+# Private security audits & recon dossiers (never publish)
+AUDIT_EVIDENCE.md
+docs/security/
+
 # Python
 __pycache__/
 *.py[cod]
