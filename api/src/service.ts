@@ -848,6 +848,38 @@ export class TokenRoastService {
     return { turn_id: turnId, hidden: true };
   }
 
+  async getBackupHealth(maxAgeHours = 26): Promise<{
+    status: "ok" | "stale";
+    last_backup_at: string | null;
+    age_hours: number | null;
+    size_bytes: number | null;
+    max_age_hours: number;
+  }> {
+    try {
+      const { rows } = await this.pool.query<{ size_bytes: string; created_at: Date }>(
+        `SELECT size_bytes, created_at
+         FROM backup_heartbeats
+         WHERE status = 'ok'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      );
+      if (rows.length === 0) {
+        return { status: "stale", last_backup_at: null, age_hours: null, size_bytes: null, max_age_hours: maxAgeHours };
+      }
+      const lastAt = new Date(rows[0].created_at);
+      const ageHours = Math.round(((Date.now() - lastAt.getTime()) / 3_600_000) * 100) / 100;
+      return {
+        status: ageHours <= maxAgeHours ? "ok" : "stale",
+        last_backup_at: lastAt.toISOString(),
+        age_hours: ageHours,
+        size_bytes: Number(rows[0].size_bytes),
+        max_age_hours: maxAgeHours,
+      };
+    } catch {
+      return { status: "stale", last_backup_at: null, age_hours: null, size_bytes: null, max_age_hours: maxAgeHours };
+    }
+  }
+
   async getAdminOverview() {
     const now = Date.now();
     if (this.overviewCache && now < this.overviewCache.expiresAt) {
@@ -867,6 +899,7 @@ export class TokenRoastService {
       roastlockReady,
       centroidsUnsynced,
       flashStats,
+      backupHealth,
     ] = await Promise.all([
       this.pool.query(
         `SELECT
@@ -938,6 +971,7 @@ export class TokenRoastService {
       this.valkey
         ? getFlashStats(this.valkey)
         : Promise.resolve({ activeFlashBackrooms: 0, usedMemoryHuman: "n/a", maxMemoryHuman: "256M" }),
+      this.getBackupHealth(26),
     ]);
 
     const mem = process.memoryUsage();
@@ -947,6 +981,9 @@ export class TokenRoastService {
         postgres: "ok",
         roastlock: roastlockReady ? "ok" : "degraded",
         centroids_unsynced: centroidsUnsynced,
+        backup_status: backupHealth.status,
+        backup_age_hours: backupHealth.age_hours,
+        last_backup_at: backupHealth.last_backup_at,
         valkey_memory_used: flashStats.usedMemoryHuman,
         valkey_memory_max: flashStats.maxMemoryHuman,
         active_flash_backrooms: flashStats.activeFlashBackrooms,

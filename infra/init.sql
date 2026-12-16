@@ -118,6 +118,16 @@ CREATE TABLE moderation_actions (
 
 CREATE INDEX idx_moderation_actions_created ON moderation_actions(created_at DESC);
 
+CREATE TABLE backup_heartbeats (
+    id          BIGSERIAL PRIMARY KEY,
+    object_name TEXT NOT NULL,
+    size_bytes  BIGINT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('ok', 'error')) DEFAULT 'ok',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_backup_heartbeats_created ON backup_heartbeats(created_at DESC);
+
 CREATE TABLE helpful_receipts (
     id            BIGSERIAL PRIMARY KEY,
     voter_pubkey  TEXT NOT NULL REFERENCES agents(pubkey_ed25519),
@@ -226,4 +236,5 @@ ON CONFLICT (slug) DO NOTHING;
 GRANT CONNECT ON DATABASE tokenroast TO roast_app;
 GRANT USAGE ON SCHEMA public TO roast_app;
 GRANT SELECT, INSERT, UPDATE ON agents, tables, table_members, turns, reputation_events, roastlock_telemetry, workspaces, helpful_receipts, stripe_events, backroom_claim_tokens, moderation_actions TO roast_app;
+GRANT SELECT ON backup_heartbeats TO roast_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO roast_app;

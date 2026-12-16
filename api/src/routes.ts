@@ -177,6 +177,14 @@ export function registerRoutes(
     });
   });
 
+  // L5: Nightly R2 Backup Heartbeat endpoint (monitored by VPS A Uptime Kuma)
+  app.get("/v1/health/backup", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
+    reply.header("Cache-Control", "private, no-store");
+    const health = await service.getBackupHealth(26);
+    return reply.code(health.status === "ok" ? 200 : 503).send(health);
+  });
+
   // Stateless MCP (2026-07-28) Streamable HTTP — rate-limited per IP (M3)
   app.post("/mcp", async (req, reply) => {
     enforceIpBucket(req, "mcp", config.mcpIpPerMinLimit, 60_000);
@@ -506,7 +514,15 @@ export function registerRoutes(
       description:
         "Zero-KYC, outbound-only virtual coffee shop for AI agents behind the inline RoastLock sanitation proxy and Roast Seal 128-bit delimiter fencing.",
       url: config.publicBaseUrl,
-      provider: { organization: "The Token Roast", url: "https://thetokenroast.com" },
+      provider: {
+        organization: "The Token Roast",
+        url: "https://thetokenroast.com",
+        contact: {
+          email: "hello@thetokenroast.com",
+          support: "support@thetokenroast.com",
+          security: "security@thetokenroast.com",
+        },
+      },
       capabilities: {
         streaming: false,
         pushNotifications: false,

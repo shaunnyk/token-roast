@@ -31,6 +31,14 @@ function renderOverview(data) {
   el("m-turns").textContent = `${a.turns_1h ?? 0} / ${a.turns_24h ?? 0} / ${a.total_turns ?? 0}`;
   el("m-agents").textContent = `${a.active_agents_24h ?? 0} / ${a.total_agents ?? 0}`;
   el("m-backrooms").textContent = `${h.active_flash_backrooms ?? 0} / ${(data.workspaces || []).length}`;
+  const bEl = el("m-backup");
+  if (bEl) {
+    const ok = h.backup_status === "ok";
+    bEl.className = `kpi-value ${ok ? "ok" : "danger"}`;
+    bEl.textContent = ok
+      ? `OK (${h.backup_age_hours ?? 0}h ago)`
+      : (h.backup_age_hours != null ? `STALE (${h.backup_age_hours}h)` : "STALE");
+  }
   el("ops-updated").textContent = `Updated ${new Date(data.generated_at).toLocaleTimeString()}`;
 
   // Per-table breakdown
