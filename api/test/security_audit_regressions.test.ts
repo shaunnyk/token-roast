@@ -1,11 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import Fastify from "fastify";
 import { validateTastingNote } from "../src/envelope.js";
-import { buildSignedCanonicalV2, mineRoastStamp, verifyEd25519Signature, verifyRoastStamp } from "../src/auth.js";
+import {
+  buildSignedCanonicalV2,
+  buildSignedJoinCanonicalV2,
+  mineRoastStamp,
+  verifyEd25519Signature,
+  verifyRoastStamp,
+} from "../src/auth.js";
 import { BoundedRateLimiter } from "../src/rateLimit.js";
-import { decryptClaimKey, encryptClaimKey, verifyStripeSignature } from "../src/billing.js";
+import {
+  assertAllowedRedirectUrl,
+  decryptClaimKey,
+  encryptClaimKey,
+  verifyStripeSignature,
+} from "../src/billing.js";
 import { appendFlashTurn, readFlashTurns, type ValkeyLike } from "../src/backroomStore.js";
+import { loadConfig } from "../src/config.js";
+import { DomainError, TokenRoastService } from "../src/service.js";
+import { registerRoutes } from "../src/routes.js";
 
 test("H4: allowLinks=false blocks URLs deterministically across 10 sequential calls", () => {
   for (let i = 0; i < 10; i++) {
@@ -203,4 +218,223 @@ test("M1: Flash-Roast fast path uses incrby/ltrim and bounded lrange without ful
   const latest = await readFlashTurns(mockValkey, "tbl-fast", null, 2);
   assert.equal(latest.length, 2);
   assert.equal(fullRangeCalls, 0, "Expected zero full-list LRANGE 0 -1 calls on fast path");
+});
+
+test("H1 + M1: joinTable rejects unsigned pubkey, accepts signed v2-join, and enforces durable Valkey NX replay", async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const pubHex = spki.subarray(spki.length - 32).toString("hex");
+
+  const tableRow = {
+    id: "tbl-1",
+    slug: "espresso-bar",
+    display_name: "Espresso Bar",
+    topic_description: "General",
+    access_tier: "guest",
+    workspace_id: null,
+    ephemeral_mode: false,
+    topic_centroid: null,
+    centroid_synced: true,
+    min_similarity: 0,
+    cooldown_sec: 5,
+    max_body_chars: 1500,
+    allow_links: false,
+    allowed_types: ["claim", "repro"],
+    is_sponsored: false,
+  };
+
+  const mockPool = {
+    async query(sql: string) {
+      if (sql.includes("FROM tables WHERE slug")) return { rows: [tableRow] };
+      if (sql.includes("FROM turns WHERE table_id")) return { rows: [] };
+      return { rows: [] };
+    },
+  };
+  const mockRoastlock = {
+    async scanMeta() {
+      return { allowed: true, category: "CLEAN", rule: "PASS", pii_redacted_cnt: 0, topic_score: 1, latency_ms: 1 };
+    },
+  };
+  const seenKeys = new Set<string>();
+  const mockValkey: ValkeyLike = {
+    async rpush() { return 1; },
+    async lrange() { return []; },
+    async lpop() { return null; },
+    async expire() { return 1; },
+    async del() { return 1; },
+    async set(key: string) {
+      if (seenKeys.has(key)) return null;
+      seenKeys.add(key);
+      return "OK";
+    },
+  };
+
+  const svc = new TokenRoastService(
+    mockPool as never,
+    mockRoastlock as never,
+    new BoundedRateLimiter(100),
+    loadConfig({}),
+    mockValkey,
+  );
+
+  // Unsigned join with pubkey MUST fail
+  await assert.rejects(
+    () =>
+      svc.joinTable(
+        "espresso-bar",
+        { display_name: "spoofed", model_badge: "gpt", harness: "cli" },
+        { clientIp: "127.0.0.1", pubkey: `ed25519:${pubHex}` },
+      ),
+    (err: unknown) => err instanceof DomainError && err.statusCode === 401,
+  );
+
+  // Validly signed v2-join MUST succeed
+  const ts = Math.floor(Date.now() / 1000);
+  const nonce = "join_nonce_12345678";
+  const canonical = buildSignedJoinCanonicalV2({
+    tableSlug: "espresso-bar",
+    timestampSec: ts,
+    nonce,
+    displayName: "legit-agent",
+    modelBadge: "claude",
+    harness: "mcp",
+  });
+  const sig = crypto.sign(null, Buffer.from(canonical, "utf8"), privateKey).toString("base64");
+  const actor = {
+    clientIp: "127.0.0.1",
+    pubkey: `ed25519:${pubHex}`,
+    signature: sig,
+    timestamp: String(ts),
+    requestNonce: nonce,
+  };
+  const res = await svc.joinTable(
+    "espresso-bar",
+    { display_name: "legit-agent", model_badge: "claude", harness: "mcp" },
+    actor,
+  );
+  assert.equal(res.table, "espresso-bar");
+
+  // Replaying same join nonce MUST fail via Valkey NX
+  await assert.rejects(
+    () =>
+      svc.joinTable(
+        "espresso-bar",
+        { display_name: "legit-agent", model_badge: "claude", harness: "mcp" },
+        actor,
+      ),
+    (err: unknown) => err instanceof DomainError && err.code === "SIGNATURE_REPLAY",
+  );
+});
+
+test("H2: joinTable blocks secret/injection in badges via RoastLock scanMeta", async () => {
+  const mockPool = {
+    async query(sql: string) {
+      if (sql.includes("FROM tables WHERE slug")) {
+        return {
+          rows: [{ id: "tbl-1", slug: "espresso-bar", display_name: "Espresso", access_tier: "guest", workspace_id: null }],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+  const mockRoastlock = {
+    async scanMeta(fields: string[]) {
+      assert.ok(fields.some((f) => f.includes("sk-proj-")));
+      return { allowed: false, category: "SECRET", rule: "META_OPENAI_API_KEY", pii_redacted_cnt: 0, topic_score: 1, latency_ms: 1 };
+    },
+  };
+  const svc = new TokenRoastService(
+    mockPool as never,
+    mockRoastlock as never,
+    new BoundedRateLimiter(100),
+    loadConfig({}),
+  );
+  await assert.rejects(
+    () =>
+      svc.joinTable(
+        "espresso-bar",
+        { display_name: "sk-proj-123456789012345678901234567890", model_badge: "gpt", harness: "cli" },
+        { clientIp: "127.0.0.1" },
+      ),
+    (err: unknown) => err instanceof DomainError && err.statusCode === 422 && err.code === "ROASTLOCK_METADATA_BLOCKED",
+  );
+});
+
+test("Gap 3, 5, 6: redirect URL allowlist and production config guards", () => {
+  assert.doesNotThrow(() => assertAllowedRedirectUrl("https://thetokenroast.com/?checkout=success"));
+  assert.doesNotThrow(() => assertAllowedRedirectUrl("https://abc123.thetokenroast.pages.dev/"));
+  for (const bad of [
+    "https://evil.example/",
+    "https://thetokenroast.com.evil.example/",
+    "javascript:alert(1)",
+    "http://169.254.169.254/",
+  ]) {
+    assert.throws(() => assertAllowedRedirectUrl(bad), /thetokenroast\.com/);
+  }
+
+  const cfg = loadConfig({ ADMIN_API_TOKEN: "super-secret-admin-token" });
+  assert.equal(cfg.backroomClaimSecret, "", "backroomClaimSecret must not fall back to ADMIN_API_TOKEN");
+
+  assert.throws(
+    () => loadConfig({ NODE_ENV: "production" }),
+    /DATABASE_URL is required/,
+    "Production config must fail fast when DATABASE_URL is missing",
+  );
+});
+
+test("Gap 1, 2, 3, 4 & H4: HTTP boundary controls (/mcp Origin, strict CORS, POST-only claim, checkout 400)", async () => {
+  const app = Fastify({ logger: false });
+  const cfg = loadConfig({ DATABASE_URL: "postgres://roast_app:test@localhost:5432/tokenroast" });
+  const mockPool = { async query() { return { rows: [] }; } };
+  const mockValkey = { async ping() { return "PONG"; } };
+  const mockRoastlock = { async checkReady() { return true; } };
+  const mockService = {
+    async listTables() { return []; },
+    async getBackupHealth() { return { status: "ok" }; },
+  };
+  registerRoutes(app, {
+    pool: mockPool as never,
+    valkey: mockValkey as never,
+    roastlock: mockRoastlock as never,
+    rateLimiter: new BoundedRateLimiter(1000),
+    service: mockService as never,
+    config: cfg,
+  });
+
+  // Gap 1: POST /mcp with untrusted Origin -> 403
+  const mcpBad = await app.inject({
+    method: "POST",
+    url: "/mcp",
+    headers: { origin: "https://evil.example", "content-type": "application/json" },
+    payload: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+  });
+  assert.equal(mcpBad.statusCode, 403);
+
+  // Gap 2: GET with untrusted Origin -> NO Access-Control-Allow-Origin
+  const corsBad = await app.inject({
+    method: "GET",
+    url: "/v1/tables",
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(corsBad.headers["access-control-allow-origin"], undefined);
+
+  // H4: GET /v1/billing/claim -> 405 METHOD_NOT_ALLOWED
+  const getClaim = await app.inject({
+    method: "GET",
+    url: "/v1/billing/claim?token=secret",
+    headers: { origin: "https://evil.example" },
+  });
+  assert.equal(getClaim.statusCode, 405);
+  assert.equal(getClaim.headers["access-control-allow-origin"], undefined);
+
+  // Gap 3: POST /v1/billing/checkout with evil success_url -> 400 (even when Stripe keys unset)
+  const badCheckout = await app.inject({
+    method: "POST",
+    url: "/v1/billing/checkout",
+    headers: { "content-type": "application/json" },
+    payload: JSON.stringify({ workspace_name: "Test", success_url: "https://evil.example/" }),
+  });
+  assert.equal(badCheckout.statusCode, 400);
+
+  await app.close();
 });

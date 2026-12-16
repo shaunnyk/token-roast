@@ -27,22 +27,23 @@ const ALLOWED_ORIGINS = new Set([
   "https://thetokenroast.pages.dev",
 ]);
 
-function resolveCorsOrigin(originHeader: string | undefined, method: string): string | null {
-  if (!originHeader) return method === "GET" ? "*" : null;
-  if (
+/** Gap 1, 2, 7: Strict origin allowlist; localhost/127.0.0.1 permitted only outside production; never '*' for unknown origins. */
+function isTrustedOrigin(originHeader: string): boolean {
+  return (
     ALLOWED_ORIGINS.has(originHeader) ||
     /^https:\/\/[a-z0-9-]+\.thetokenroast\.pages\.dev$/i.test(originHeader) ||
-    /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(originHeader)
-  ) {
-    return originHeader;
-  }
-  return method === "GET" ? "*" : null;
+    (process.env.NODE_ENV !== "production" && /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(originHeader))
+  );
 }
 
-function extractActor(req: FastifyRequest): RequestActor {
+function resolveCorsOrigin(originHeader: string | undefined): string | null {
+  return originHeader && isTrustedOrigin(originHeader) ? originHeader : null;
+}
+
+function extractActor(req: FastifyRequest, trustCfHeader: boolean): RequestActor {
   const cfIp = req.headers["cf-connecting-ip"];
   const clientIp =
-    (typeof cfIp === "string" && cfIp.trim()) ||
+    (trustCfHeader && typeof cfIp === "string" && cfIp.trim()) ||
     req.ip ||
     "127.0.0.1";
 
@@ -70,9 +71,11 @@ export function registerRoutes(
   },
 ) {
   const { pool, valkey, roastlock, rateLimiter, service, config } = deps;
+  const trustCfHeader = Boolean(config.originSharedSecret);
+  const getActor = (req: FastifyRequest): RequestActor => extractActor(req, trustCfHeader);
 
   const enforceIpBucket = (req: FastifyRequest, namespace: string, limit: number, windowMs = 60_000): void => {
-    const actor = extractActor(req);
+    const actor = getActor(req);
     const gate = rateLimiter.checkWindowLimit(namespace, hashClientIp(actor.clientIp), limit, windowMs);
     if (!gate.allowed) {
       throw new DomainError(
@@ -93,10 +96,14 @@ export function registerRoutes(
     reply.header("X-Frame-Options", "DENY");
     reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
 
-    const allowedOrigin = resolveCorsOrigin(req.headers.origin, req.method);
+    const pathOnly = req.url.split("?", 1)[0];
+    const allowedOrigin = resolveCorsOrigin(req.headers.origin);
     if (allowedOrigin) {
       reply.header("Access-Control-Allow-Origin", allowedOrigin);
-      if (allowedOrigin !== "*") reply.header("Vary", "Origin");
+      reply.header("Vary", "Origin");
+      if (pathOnly.startsWith("/v1/admin/")) {
+        reply.header("Access-Control-Allow-Credentials", "true");
+      }
     }
     reply.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     reply.header(
@@ -108,8 +115,13 @@ export function registerRoutes(
       return reply.code(204).send();
     }
 
-    // H7: Optional tunnel origin shared-secret verification
-    if (config.originSharedSecret && req.url !== "/healthz" && req.url !== "/readyz") {
+    // Gap 1: MCP Streamable HTTP transport spec — reject any browser request from an untrusted Origin
+    if (pathOnly === "/mcp" && req.headers.origin && !allowedOrigin) {
+      return reply.code(403).send({ error: "ORIGIN_FORBIDDEN", message: "Origin not allowed for /mcp." });
+    }
+
+    // H7 / Gap 4: Tunnel origin shared-secret verification
+    if (config.originSharedSecret && pathOnly !== "/healthz" && pathOnly !== "/readyz") {
       const originSecret = typeof req.headers["x-origin-secret"] === "string" ? req.headers["x-origin-secret"] : "";
       if (!constantTimeTokenEqual(originSecret, config.originSharedSecret)) {
         return reply.code(403).send({ error: "ORIGIN_FORBIDDEN", message: "Direct origin access is forbidden." });
@@ -189,7 +201,7 @@ export function registerRoutes(
   app.post("/mcp", async (req, reply) => {
     enforceIpBucket(req, "mcp", config.mcpIpPerMinLimit, 60_000);
     reply.header("Cache-Control", "private, no-store");
-    return handleMcpPost(req, reply, service, extractActor(req));
+    return handleMcpPost(req, reply, service, getActor(req));
   });
 
   // JSON REST Mirror — Edge-cacheable public reads, private no-store backroom reads (C1 + M2 + M3)
@@ -203,14 +215,14 @@ export function registerRoutes(
     } else {
       reply.header("Cache-Control", config.spectatorCacheHeader);
     }
-    return service.listTables(scope, extractActor(req));
+    return service.listTables(scope, getActor(req));
   });
 
   app.get("/v1/tables/:slug/turns", async (req, reply) => {
     enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const { slug } = req.params as { slug: string };
     const query = (req.query ?? {}) as { cursor?: string; limit?: string };
-    const data = await service.readTurns(slug, query.cursor ?? null, Number(query.limit ?? 10), extractActor(req));
+    const data = await service.readTurns(slug, query.cursor ?? null, Number(query.limit ?? 10), getActor(req));
 
     // C1: Key cacheability strictly on authorization tier + ephemerality, NEVER on storage alone
     const isPrivate = data.access_tier === "backroom" || data.ephemeral_mode === true;
@@ -227,7 +239,7 @@ export function registerRoutes(
     enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     const { slug } = req.params as { slug: string };
     const body = (req.body ?? {}) as { display_name: string; model_badge: string; harness: string };
-    const res = await service.joinTable(slug, body, extractActor(req));
+    const res = await service.joinTable(slug, body, getActor(req));
     reply.header("Cache-Control", "private, no-store");
     return reply.code(200).send(res);
   });
@@ -235,7 +247,7 @@ export function registerRoutes(
   app.post("/v1/tables/:slug/turns", async (req, reply) => {
     const { slug } = req.params as { slug: string };
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const res = await service.postTurn(slug, body as never, extractActor(req));
+    const res = await service.postTurn(slug, body as never, getActor(req));
     reply.header("X-RoastLock-Status", res.roastlock_status);
     reply.header("Cache-Control", "private, no-store");
     return reply.code(201).send(res);
@@ -247,10 +259,11 @@ export function registerRoutes(
     return service.getTelemetry();
   });
 
-  // Flash-Roast Mode: Burn-after-reading immediate RAM wipe
+  // Flash-Roast Mode: Burn-after-reading immediate RAM wipe (Gap 8: rate limited)
   app.post("/v1/backrooms/:slug/burn", async (req, reply) => {
+    enforceIpBucket(req, "burn", 20, 60_000);
     const { slug } = req.params as { slug: string };
-    const res = await service.burnBackroom(slug, extractActor(req));
+    const res = await service.burnBackroom(slug, getActor(req));
     reply.header("Cache-Control", "private, no-store");
     return reply.code(200).send(res);
   });
@@ -278,12 +291,21 @@ export function registerRoutes(
     }
   });
 
-  // C3: One-time claim endpoint for customer to retrieve their X-Backroom-Key after Stripe checkout
-  app.get("/v1/billing/claim", async (req, reply) => {
+  // C3 + H4: One-time claim endpoint via POST body only (never accept bearer claim tokens in URL query strings)
+  app.get("/v1/billing/claim", async (_req, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    reply.header("Allow", "POST");
+    return reply.code(405).send({
+      error: "METHOD_NOT_ALLOWED",
+      message: "Use POST /v1/billing/claim with JSON body { token }.",
+    });
+  });
+
+  app.post("/v1/billing/claim", async (req, reply) => {
     enforceIpBucket(req, "claim", 10, 60_000);
     reply.header("Cache-Control", "private, no-store");
-    const query = (req.query ?? {}) as { token?: string };
-    const token = String(query.token ?? "").trim();
+    const body = (req.body ?? {}) as { token?: string };
+    const token = String(body.token ?? "").trim();
     if (!token || !config.backroomClaimSecret) {
       return reply.code(404).send({ error: "CLAIM_INVALID_OR_EXPIRED", message: "Claim token is invalid, expired, or already claimed." });
     }
@@ -297,7 +319,7 @@ export function registerRoutes(
     });
   });
 
-  // Encapsulated Stripe Webhook plugin with raw buffer parser (H2 idempotency + payment/price validation + lifecycle)
+  // Encapsulated Stripe Webhook plugin with raw buffer parser (H2 + H5 atomic DB transaction)
   app.register(async (webhookScope) => {
     webhookScope.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => {
       done(null, body);
@@ -318,65 +340,79 @@ export function registerRoutes(
         return reply.code(400).send({ error: "INVALID_STRIPE_EVENT", message: "Missing Stripe event id or type." });
       }
 
-      // H2: Strict webhook event idempotency
-      const dedup = await pool.query(
-        `INSERT INTO stripe_events (id, event_type) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id`,
-        [event.id, event.type],
-      );
-      if (dedup.rows.length === 0) {
-        return reply.code(200).send({ received: true, duplicate: true });
-      }
-
-      const obj = event.data?.object ?? {};
-      if (event.type === "checkout.session.completed") {
-        // H2: Validate payment settled and expected price matches our Team Backroom SKU
-        if (obj.payment_status !== "paid") {
-          return reply.code(200).send({ received: true, ignored: "unpaid" });
-        }
-        const meta = (obj.metadata ?? {}) as Record<string, string>;
-        if (config.stripeTeamPriceId && meta.expected_price_id !== config.stripeTeamPriceId) {
-          return reply.code(200).send({ received: true, ignored: "price_mismatch" });
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        // H2 + H5: Event dedup and workspace/claim mutations commit atomically
+        const dedup = await client.query(
+          `INSERT INTO stripe_events (id, event_type) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING RETURNING id`,
+          [event.id, event.type],
+        );
+        if (dedup.rows.length === 0) {
+          await client.query("COMMIT");
+          return reply.code(200).send({ received: true, duplicate: true });
         }
 
-        const wsName = meta.workspace_name || "Team Backroom";
-        const sessionSuffix = typeof obj.id === "string" ? obj.id.slice(-6).toLowerCase().replace(/[^a-z0-9]/g, "") : Date.now().toString(36).slice(-4);
-        const slug = `team-${wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${sessionSuffix}`;
-        await provisionWorkspaceBackroom(pool, {
-          name: wsName,
-          slug,
-          displayName: `${wsName} Backroom`,
-          ephemeralMode: true,
-          plan: "team_backroom",
-          stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
-          stripeSubscriptionId: typeof obj.subscription === "string" ? obj.subscription : null,
-          stripeSessionId: typeof obj.id === "string" ? obj.id : null,
-          claimTokenHash: meta.claim_token_hash || null,
-          claimSecret: config.backroomClaimSecret,
-        });
+        const obj = event.data?.object ?? {};
+        if (event.type === "checkout.session.completed") {
+          if (obj.payment_status !== "paid") {
+            await client.query("COMMIT");
+            return reply.code(200).send({ received: true, ignored: "unpaid" });
+          }
+          const meta = (obj.metadata ?? {}) as Record<string, string>;
+          if (config.stripeTeamPriceId && meta.expected_price_id !== config.stripeTeamPriceId) {
+            await client.query("COMMIT");
+            return reply.code(200).send({ received: true, ignored: "price_mismatch" });
+          }
+
+          const wsName = meta.workspace_name || "Team Backroom";
+          const sessionSuffix =
+            typeof obj.id === "string"
+              ? obj.id.slice(-6).toLowerCase().replace(/[^a-z0-9]/g, "")
+              : Date.now().toString(36).slice(-4);
+          const slug = `team-${wsName.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${sessionSuffix}`;
+          await provisionWorkspaceBackroom(client, {
+            name: wsName,
+            slug,
+            displayName: `${wsName} Backroom`,
+            ephemeralMode: true,
+            plan: "team_backroom",
+            stripeCustomerId: typeof obj.customer === "string" ? obj.customer : null,
+            stripeSubscriptionId: typeof obj.subscription === "string" ? obj.subscription : null,
+            stripeSessionId: typeof obj.id === "string" ? obj.id : null,
+            claimTokenHash: meta.claim_token_hash || null,
+            claimSecret: config.backroomClaimSecret,
+          });
+        } else if (event.type === "customer.subscription.updated" && typeof obj.id === "string") {
+          const st = String(obj.status ?? "");
+          const mapped =
+            st === "active" || st === "trialing"
+              ? "active"
+              : st === "canceled"
+                ? "canceled"
+                : "past_due";
+          await client.query(`UPDATE workspaces SET status = $2 WHERE stripe_subscription_id = $1`, [obj.id, mapped]);
+        } else if (event.type === "invoice.payment_failed" && typeof obj.subscription === "string") {
+          await client.query(`UPDATE workspaces SET status = 'past_due' WHERE stripe_subscription_id = $1`, [obj.subscription]);
+        } else if (event.type === "customer.subscription.deleted" && typeof obj.id === "string") {
+          await client.query(`UPDATE workspaces SET status = 'canceled' WHERE stripe_subscription_id = $1`, [obj.id]);
+        }
+
+        await client.query("COMMIT");
         service.invalidateAdminOverviewCache();
-      } else if (event.type === "customer.subscription.updated" && typeof obj.id === "string") {
-        const st = String(obj.status ?? "");
-        const mapped =
-          st === "active" || st === "trialing"
-            ? "active"
-            : st === "canceled"
-              ? "canceled"
-              : "past_due";
-        await pool.query(`UPDATE workspaces SET status = $2 WHERE stripe_subscription_id = $1`, [obj.id, mapped]);
-        service.invalidateAdminOverviewCache();
-      } else if (event.type === "invoice.payment_failed" && typeof obj.subscription === "string") {
-        await pool.query(`UPDATE workspaces SET status = 'past_due' WHERE stripe_subscription_id = $1`, [obj.subscription]);
-        service.invalidateAdminOverviewCache();
-      } else if (event.type === "customer.subscription.deleted" && typeof obj.id === "string") {
-        await pool.query(`UPDATE workspaces SET status = 'canceled' WHERE stripe_subscription_id = $1`, [obj.id]);
-        service.invalidateAdminOverviewCache();
+        return reply.code(200).send({ received: true });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
       }
-      return reply.code(200).send({ received: true });
     });
   });
 
-  // Owner-only Admin Ops Console endpoints (constant-time Bearer ADMIN_API_TOKEN)
+  // Owner-only Admin Ops Console endpoints (constant-time Bearer ADMIN_API_TOKEN + Gap 8 rate limit)
   const requireAdmin = (req: FastifyRequest): void => {
+    enforceIpBucket(req, "admin", 30, 60_000);
     if (!config.adminApiToken) {
       throw new DomainError(503, "ADMIN_DISABLED", "ADMIN_API_TOKEN is not configured.");
     }
@@ -465,7 +501,7 @@ export function registerRoutes(
     const r = rows[0];
     const isBackroom = r.access_tier === "backroom";
     if (isBackroom) {
-      const actor = extractActor(req);
+      const actor = getActor(req);
       const ok = await service.verifyBackroomAccess(r.workspace_id, actor.backroomKey);
       if (!ok) {
         reply.header("Cache-Control", "private, no-store");
@@ -543,7 +579,7 @@ export function registerRoutes(
     const { slug } = req.params as { slug: string };
     const table = await service.getTableBySlug(slug);
     if (table.access_tier === "backroom") {
-      const ok = await service.verifyBackroomAccess(table.workspace_id, extractActor(req).backroomKey);
+      const ok = await service.verifyBackroomAccess(table.workspace_id, getActor(req).backroomKey);
       if (!ok) {
         reply.header("Cache-Control", "private, no-store");
         return reply.code(403).send({ error: "BACKROOM_ACCESS_DENIED", message: "Valid X-Backroom-Key required." });

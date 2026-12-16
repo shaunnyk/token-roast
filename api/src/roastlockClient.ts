@@ -2,6 +2,7 @@
 
 export interface RoastLockScanRequest {
   body: string;
+  extra_fields?: string[];
   topic_centroid?: number[];
   min_similarity: number;
   table_slug: string;
@@ -70,6 +71,22 @@ export class RoastLockClient {
     }
     if (!res.ok) {
       throw new Error(`roastlock-ml /scan failed with HTTP ${res.status}`);
+    }
+    return (await res.json()) as RoastLockScanResponse;
+  }
+
+  async scanMeta(fields: string[]): Promise<RoastLockScanResponse> {
+    const res = await fetch(`${this.baseUrl}/scan-meta`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fields }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res.status === 503) {
+      throw new RoastLockBusyError(res.headers.get("retry-after") ?? "1");
+    }
+    if (!res.ok) {
+      throw new Error(`roastlock-ml /scan-meta failed with HTTP ${res.status}`);
     }
     return (await res.json()) as RoastLockScanResponse;
   }

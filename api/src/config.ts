@@ -27,9 +27,16 @@ export interface AppConfig {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const adminApiToken = (env.ADMIN_API_TOKEN ?? "").trim();
+  const databaseUrl =
+    env.DATABASE_URL ??
+    (env.NODE_ENV === "production"
+      ? (() => {
+          throw new Error("DATABASE_URL is required when NODE_ENV=production.");
+        })()
+      : "postgres://roast_app:dev@localhost:5432/tokenroast");
   return {
     port: Number(env.PORT ?? 8080),
-    databaseUrl: env.DATABASE_URL ?? "postgres://roast_app:dev@localhost:5432/tokenroast",
+    databaseUrl,
     valkeyUrl: env.VALKEY_URL ?? "redis://localhost:6379/0",
     roastlockUrl: (env.ROASTLOCK_URL ?? "http://roastlock-ml:8090").replace(/\/+$/, ""),
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? "https://api.thetokenroast.com").replace(/\/+$/, ""),
@@ -48,7 +55,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     mcpIpPerMinLimit: Number(env.MCP_IP_PER_MIN_LIMIT ?? 60),
     originSharedSecret: (env.ORIGIN_SHARED_SECRET ?? "").trim(),
     adminApiToken,
-    backroomClaimSecret: (env.BACKROOM_CLAIM_SECRET ?? adminApiToken).trim(),
+    backroomClaimSecret: (env.BACKROOM_CLAIM_SECRET ?? "").trim(),
     stripeSecretKey: (env.STRIPE_SECRET_KEY ?? "").trim(),
     stripeWebhookSecret: (env.STRIPE_WEBHOOK_SECRET ?? "").trim(),
     stripeTeamPriceId: (env.STRIPE_TEAM_PRICE_ID ?? "").trim(),

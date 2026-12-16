@@ -569,7 +569,11 @@ async function handleBackroomClaimFromUrl() {
   if (shell) shell.prepend(banner);
 
   try {
-    const res = await fetch(`${API_BASE}/v1/billing/claim?token=${encodeURIComponent(token)}`);
+    const res = await fetch(`${API_BASE}/v1/billing/claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
     const data = await res.json();
     pre.textContent = JSON.stringify(data, null, 2);
   } catch (err) {

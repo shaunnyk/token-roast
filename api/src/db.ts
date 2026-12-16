@@ -64,8 +64,8 @@ export async function syncTableCentroids(pool: Pool, roastlock: RoastLockClient)
     await client.query("BEGIN");
     for (let i = 0; i < rows.length; i++) {
       const vec = embeddings[i];
-      if (!Array.isArray(vec) || vec.length !== 384) {
-        throw new Error(`Invalid embedding dimension for table '${rows[i].slug}'`);
+      if (!Array.isArray(vec) || vec.length !== 384 || !vec.every((n) => typeof n === "number" && Number.isFinite(n))) {
+        throw new Error(`Invalid embedding dimension or values for table '${rows[i].slug}'`);
       }
       const vecLiteral = `[${vec.join(",")}]`;
       await client.query(

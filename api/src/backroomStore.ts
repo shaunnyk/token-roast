@@ -26,6 +26,8 @@ export interface ValkeyLike {
   decrby?(key: string, decrement: number): Promise<number>;
   info?(section: string): Promise<string>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  set?: (...args: any[]) => Promise<string | null>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   scan?: (...args: any[]) => Promise<[string, string[]]>;
 }
 

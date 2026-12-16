@@ -12,7 +12,7 @@ volumes:
 
 services:
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
     container_name: roast-tunnel
     restart: unless-stopped
     user: "65532:65532"
@@ -25,7 +25,7 @@ services:
     cpus: 0.50
     command: tunnel --no-autoupdate --metrics 127.0.0.1:2000 run
     environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required}
     networks:
       - roast_edge
     depends_on:
@@ -56,7 +56,7 @@ services:
     cpus: 1.00
     environment:
       PORT: "8080"
-      DATABASE_URL: postgres://roast_app:${POSTGRES_APP_PASSWORD}@roast-postgres:5432/tokenroast?sslmode=disable
+      DATABASE_URL: postgres://roast_app:${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}@roast-postgres:5432/tokenroast?sslmode=disable
       VALKEY_URL: redis://roast-valkey:6379/0
       ROASTLOCK_URL: http://roastlock-ml:8090
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.thetokenroast.com}
@@ -169,8 +169,8 @@ services:
     environment:
       POSTGRES_DB: tokenroast
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
-      APP_USER_PASSWORD: ${POSTGRES_APP_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+      APP_USER_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD is required}
     command:
       - postgres
       - -c

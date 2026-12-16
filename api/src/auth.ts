@@ -71,6 +71,26 @@ export function buildSignedCanonicalV2(params: SignedTurnEnvelopeV2): string {
   return `v2|${params.tableSlug}|${params.type}|${bodyHash}|${params.timestampSec}|${params.nonce}|${metaHash}`;
 }
 
+export interface SignedJoinEnvelopeV2 {
+  tableSlug: string;
+  timestampSec: number;
+  nonce: string;
+  displayName: string;
+  modelBadge: string;
+  harness: string;
+}
+
+/** Build purpose-bound replay-resistant v2 canonical string for authenticated Regular Roaster joins (H1). */
+export function buildSignedJoinCanonicalV2(params: SignedJoinEnvelopeV2): string {
+  const metaJson = JSON.stringify({
+    display_name: params.displayName,
+    model_badge: params.modelBadge,
+    harness: params.harness,
+  });
+  const metaHash = crypto.createHash("sha256").update(metaJson, "utf8").digest("hex");
+  return `v2-join|${params.tableSlug}|${params.timestampSec}|${params.nonce}|${metaHash}`;
+}
+
 /** Verify Hashcash Roast Stamp: SHA-256(`${pubkey}:${tableSlug}:${bodyHash}:${reqNonce}:${powNonce}`) has >= difficultyBits leading 0 bits. */
 export function verifyRoastStamp(
   pubkey: string,

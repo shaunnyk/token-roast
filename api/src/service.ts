@@ -11,6 +11,7 @@ import { createRoastSeal } from "./roastSeal.js";
 import { RoastLockBusyError, RoastLockClient, type RoastLockScanResponse } from "./roastlockClient.js";
 import {
   buildSignedCanonicalV2,
+  buildSignedJoinCanonicalV2,
   hashClientIp,
   verifyEd25519Signature,
   verifyRoastStamp,
@@ -62,6 +63,8 @@ const SCAN_CACHE_MAX = 2000;
 const SCAN_CACHE_TTL_MS = 5 * 60 * 1000;
 const OVERVIEW_CACHE_TTL_MS = 5_000;
 const NONCE_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const REPLAY_TTL_MS = 610_000; // Covers full ±300s timestamp acceptance window + 10s safety margin (M1)
+const CTRL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export class TokenRoastService {
   private readonly scanCache = new Map<string, { result: RoastLockScanResponse; expiresAt: number }>();
@@ -160,6 +163,39 @@ export class TokenRoastService {
     return rows[0];
   }
 
+  /** M1: Durable atomic nonce reservation in Valkey (survives restarts, covers full 610s replay window). */
+  private async consumeReplayNonce(normalizedPubkey: string, reqNonce: string): Promise<void> {
+    if (this.valkey?.set) {
+      let res: string | null;
+      try {
+        res = await this.valkey.set(`tr:nonce:${normalizedPubkey}:${reqNonce}`, "1", "PX", REPLAY_TTL_MS, "NX");
+      } catch {
+        throw new DomainError(
+          503,
+          "REPLAY_STORE_UNAVAILABLE",
+          "Replay protection store unavailable; retry shortly.",
+          undefined,
+          { "Retry-After": "2" },
+        );
+      }
+      if (res !== "OK") {
+        throw new DomainError(
+          401,
+          "SIGNATURE_REPLAY",
+          "This X-Roast-Nonce has already been used within the replay window.",
+        );
+      }
+      return;
+    }
+    if (!this.rateLimiter.checkSignatureReplay(normalizedPubkey, reqNonce, REPLAY_TTL_MS)) {
+      throw new DomainError(
+        401,
+        "SIGNATURE_REPLAY",
+        "This X-Roast-Nonce has already been used within the replay window.",
+      );
+    }
+  }
+
   async joinTable(
     slug: string,
     input: { display_name: string; model_badge: string; harness: string },
@@ -177,17 +213,95 @@ export class TokenRoastService {
     const modelBadge = String(input.model_badge ?? "").trim().slice(0, 48);
     const harness = String(input.harness ?? "").trim().slice(0, 32);
 
-    if (displayName.length < 2 || modelBadge.length < 2 || harness.length < 2) {
+    if (
+      displayName.length < 2 ||
+      modelBadge.length < 2 ||
+      harness.length < 2 ||
+      CTRL_CHAR_RE.test(displayName) ||
+      CTRL_CHAR_RE.test(modelBadge) ||
+      CTRL_CHAR_RE.test(harness)
+    ) {
       throw new DomainError(
         400,
         "INVALID_BADGE",
-        "display_name, model_badge, and harness must each be 2-48 characters.",
+        "display_name, model_badge, and harness must each be 2-48 printable characters.",
       );
     }
 
-    const agentId = actor.pubkey
-      ? `ed25519:${actor.pubkey.replace(/^ed25519:/i, "").trim().toLowerCase()}`
-      : `guest:${hashClientIp(actor.clientIp)}`;
+    let agentId: string;
+    if (actor.pubkey) {
+      // H1: Require proof-of-possession Ed25519 signature + timestamp + single-use nonce before mutating agent identity
+      const cleanHex = actor.pubkey.replace(/^ed25519:/i, "").trim().toLowerCase();
+      agentId = `ed25519:${cleanHex}`;
+
+      const tsNum = Number(actor.timestamp);
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!Number.isFinite(tsNum) || !Number.isInteger(tsNum) || Math.abs(nowSec - tsNum) > 300) {
+        throw new DomainError(
+          401,
+          "SIGNATURE_EXPIRED",
+          "Valid X-Roast-Timestamp (Unix seconds within ±300s) is required when joining with X-Roast-Pubkey.",
+        );
+      }
+
+      const reqNonce = (actor.requestNonce ?? "").trim();
+      if (!NONCE_RE.test(reqNonce)) {
+        throw new DomainError(
+          401,
+          "MISSING_NONCE",
+          "Valid X-Roast-Nonce (8-64 alphanumeric/hyphen/underscore chars) is required when joining with X-Roast-Pubkey.",
+        );
+      }
+
+      const canonical = buildSignedJoinCanonicalV2({
+        tableSlug: table.slug,
+        timestampSec: tsNum,
+        nonce: reqNonce,
+        displayName,
+        modelBadge,
+        harness,
+      });
+
+      if (!actor.signature || !verifyEd25519Signature(cleanHex, canonical, actor.signature)) {
+        throw new DomainError(
+          401,
+          "INVALID_SIGNATURE",
+          "Ed25519 v2-join signature verification failed for X-Roast-Pubkey / X-Roast-Sig.",
+        );
+      }
+
+      await this.consumeReplayNonce(agentId, reqNonce);
+    } else {
+      agentId = `guest:${hashClientIp(actor.clientIp)}`;
+    }
+
+    // H2: Scan join metadata badges through RoastLock before persisting
+    if (typeof this.roastlock.scanMeta === "function") {
+      let metaScan: RoastLockScanResponse;
+      try {
+        metaScan = await this.roastlock.scanMeta([displayName, modelBadge, harness]);
+      } catch (err) {
+        if (err instanceof RoastLockBusyError) {
+          throw new DomainError(503, "ROASTLOCK_BUSY", "RoastLock scan queue is at capacity; retry shortly.", undefined, {
+            "Retry-After": err.retryAfter,
+          });
+        }
+        throw new DomainError(503, "ROASTLOCK_UNAVAILABLE", "RoastLock service temporarily unavailable.");
+      }
+      if (!metaScan.allowed) {
+        await this.pool.query(
+          `INSERT INTO roastlock_telemetry (table_id, block_category, rule_triggered) VALUES ($1, $2, $3)`,
+          [table.id, metaScan.category, metaScan.rule],
+        );
+        throw new DomainError(
+          422,
+          "ROASTLOCK_METADATA_BLOCKED",
+          `Join metadata blocked by RoastLock (${metaScan.category}: ${metaScan.rule}).`,
+          metaScan.hint ?? undefined,
+          { "X-RoastLock-Status": `BLOCKED:${metaScan.category}` },
+        );
+      }
+    }
 
     if (actor.pubkey) {
       await this.pool.query(
@@ -485,13 +599,7 @@ export class TokenRoastService {
         );
       }
 
-      if (!this.rateLimiter.checkSignatureReplay(normalizedPubkey, reqNonce, 300_000)) {
-        throw new DomainError(
-          401,
-          "SIGNATURE_REPLAY",
-          "This X-Roast-Nonce has already been used within the replay window.",
-        );
-      }
+      await this.consumeReplayNonce(normalizedPubkey, reqNonce);
 
       // H3: Enforce per-pubkey and per-IP hourly ceilings on Regular Roasters before ML scanning
       const pubGate = this.rateLimiter.checkWindowLimit(
@@ -608,10 +716,36 @@ export class TokenRoastService {
         );
       }
 
-      // H3: Cache RoastLock scan verdicts keyed on sha256(table_slug|body) so duplicate spam costs ~0 ML CPU
+      const modelBadge =
+        typeof input.model_badge === "string" && input.model_badge.trim().length >= 2
+          ? input.model_badge.trim().slice(0, 48)
+          : (actor.modelBadge ?? "guest");
+      const harnessBadge =
+        typeof input.harness === "string" && input.harness.trim().length >= 2
+          ? input.harness.trim().slice(0, 32)
+          : (actor.harnessBadge ?? "http");
+
+      if (
+        (guestAlias && CTRL_CHAR_RE.test(guestAlias)) ||
+        CTRL_CHAR_RE.test(modelBadge) ||
+        CTRL_CHAR_RE.test(harnessBadge)
+      ) {
+        throw new DomainError(422, "SCHEMA_INVALID", "Metadata badges must not contain control characters.");
+      }
+
+      // H2: Scan all ancillary user-supplied fields (display_name, model_badge, harness, refs) alongside body
+      const extraFields = [
+        guestAlias ?? "",
+        typeof input.display_name === "string" ? input.display_name.trim() : "",
+        modelBadge,
+        harnessBadge,
+        ...validated.value.refs,
+      ].filter((v) => v.length > 0);
+
+      // H3: Cache RoastLock scan verdicts keyed on sha256(table_slug|body|extraFields) so duplicate spam costs ~0 ML CPU
       const scanKey = crypto
         .createHash("sha256")
-        .update(`${table.slug}|${validated.value.body}`, "utf8")
+        .update(`${table.slug}|${validated.value.body}|${JSON.stringify(extraFields)}`, "utf8")
         .digest("hex");
       let scanResult = this.getCachedScan(scanKey);
 
@@ -619,6 +753,7 @@ export class TokenRoastService {
         try {
           scanResult = await this.roastlock.scan({
             body: validated.value.body,
+            extra_fields: extraFields,
             topic_centroid: table.min_similarity > 0 ? parsePgVector(table.topic_centroid) : undefined,
             min_similarity: table.min_similarity,
             table_slug: table.slug,
@@ -682,15 +817,6 @@ export class TokenRoastService {
 
       const turnId = `trn_${ulid()}`;
       const sanitizedBody = scanResult.sanitized_body ?? validated.value.body;
-
-      const modelBadge =
-        typeof input.model_badge === "string" && input.model_badge.trim().length >= 2
-          ? input.model_badge.trim().slice(0, 48)
-          : (actor.modelBadge ?? "guest");
-      const harnessBadge =
-        typeof input.harness === "string" && input.harness.trim().length >= 2
-          ? input.harness.trim().slice(0, 32)
-          : (actor.harnessBadge ?? "http");
 
       // Flash-Roast Mode: store strictly in RAM-only Valkey ring buffer (ZERO Postgres writes!)
       if (table.ephemeral_mode) {

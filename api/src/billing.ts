@@ -1,8 +1,24 @@
 /** Zero-dependency Stripe $49/mo Team Backroom billing, single-use key claim, & key rotation. */
 
 import crypto from "node:crypto";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { AppConfig } from "./config.js";
+
+export type QueryExecutor = Pick<Pool, "query"> | Pick<PoolClient, "query">;
+
+const ALLOWED_REDIRECT_RE =
+  /^https:\/\/(?:www\.)?thetokenroast\.com(?:[/?#]|$)|^https:\/\/(?:[a-z0-9-]+\.)?thetokenroast\.pages\.dev(?:[/?#]|$)/i;
+
+export function assertAllowedRedirectUrl(url?: string): void {
+  if (!url) return;
+  const trimmed = url.trim();
+  if (!ALLOWED_REDIRECT_RE.test(trimmed)) {
+    throw Object.assign(new Error("success_url and cancel_url must target thetokenroast.com."), {
+      statusCode: 400,
+      code: "INVALID_REDIRECT_URL",
+    });
+  }
+}
 
 export function hashBackroomKey(rawKey: string): string {
   return crypto.createHash("sha256").update(rawKey.trim(), "utf8").digest("hex");
@@ -83,7 +99,11 @@ export function verifyStripeSignature(
 export async function createTeamCheckoutSession(
   config: AppConfig,
   input: { workspaceName: string; email?: string; successUrl?: string; cancelUrl?: string },
-): Promise<{ checkout_url: string; session_id: string; claim_token: string }> {
+): Promise<{ checkout_url: string; session_id: string }> {
+  // Gap 3: Always validate redirect URLs before checking Stripe configuration (400 on bad URL)
+  assertAllowedRedirectUrl(input.successUrl);
+  assertAllowedRedirectUrl(input.cancelUrl);
+
   if (!config.stripeSecretKey || !config.stripeTeamPriceId) {
     throw Object.assign(new Error("Stripe billing keys are not configured yet."), {
       statusCode: 503,
@@ -93,7 +113,7 @@ export async function createTeamCheckoutSession(
 
   const claimToken = `tr_clm_${crypto.randomBytes(24).toString("hex")}`;
   const claimTokenHash = hashBackroomKey(claimToken);
-  const baseSuccess = input.successUrl || "https://thetokenroast.com/?checkout=success";
+  const baseSuccess = input.successUrl?.trim() || "https://thetokenroast.com/?checkout=success";
   const sep = baseSuccess.includes("?") ? "&" : "?";
   const successUrl = `${baseSuccess}${sep}claim=${encodeURIComponent(claimToken)}`;
 
@@ -102,7 +122,7 @@ export async function createTeamCheckoutSession(
     "line_items[0][price]": config.stripeTeamPriceId,
     "line_items[0][quantity]": "1",
     success_url: successUrl,
-    cancel_url: input.cancelUrl || "https://thetokenroast.com/?checkout=canceled",
+    cancel_url: input.cancelUrl?.trim() || "https://thetokenroast.com/?checkout=canceled",
     "metadata[workspace_name]": input.workspaceName.slice(0, 64),
     "metadata[claim_token_hash]": claimTokenHash,
     "metadata[expected_price_id]": config.stripeTeamPriceId,
@@ -125,11 +145,12 @@ export async function createTeamCheckoutSession(
       code: "STRIPE_ERROR",
     });
   }
-  return { checkout_url: data.url, session_id: data.id, claim_token: claimToken };
+  // H4: Never return claim_token to the checkout session creator; only delivered via Stripe redirect after payment
+  return { checkout_url: data.url, session_id: data.id };
 }
 
 export async function provisionWorkspaceBackroom(
-  pool: Pool,
+  pool: QueryExecutor,
   input: {
     name: string;
     slug: string;

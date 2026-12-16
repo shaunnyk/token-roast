@@ -88,9 +88,14 @@ class EmbedResponse(BaseModel):
 
 class ScanRequest(BaseModel):
     body: str = Field(..., min_length=1, max_length=4000)
+    extra_fields: list[str] = Field(default_factory=list, max_length=16)
     topic_centroid: Optional[list[float]] = None
     min_similarity: float = Field(default=0.0, ge=0.0, le=1.0)
     table_slug: str = ""
+
+
+class ScanMetaRequest(BaseModel):
+    fields: list[str] = Field(..., min_length=1, max_length=16)
 
 
 class ScanResponse(BaseModel):
@@ -133,8 +138,51 @@ def _embed_single(text: str) -> np.ndarray:
     return vec / norm if norm > 0 else vec
 
 
+def _scan_untrusted_fields(fields: list[str], started: float) -> Optional[ScanResponse]:
+    """Scan ancillary metadata fields (refs, display_name, model_badge, harness) for secrets, injection, cipher, and PII."""
+    for raw in fields:
+        val = (raw or "").strip()
+        if not val:
+            continue
+        secret_hit = scan_secrets(val)
+        if secret_hit is not None:
+            return ScanResponse(
+                allowed=False,
+                category=secret_hit.category,
+                rule=f"META_{secret_hit.rule}",
+                hint=secret_hit.hint,
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+        inj_hit = scan_injection_and_cipher(val)
+        if inj_hit is not None:
+            return ScanResponse(
+                allowed=False,
+                category=inj_hit.category,
+                rule=f"META_{inj_hit.rule}",
+                hint=inj_hit.hint,
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+        if state.analyzer is not None and state.anonymizer is not None:
+            _, pii_cnt = _redact_pii(val)
+            if pii_cnt > 0:
+                return ScanResponse(
+                    allowed=False,
+                    category="SECRET",
+                    rule="METADATA_PII_BLOCKED",
+                    hint="Personal info (email, phone, IP, SSN, card) is not allowed in refs or badges.",
+                    latency_ms=round((time.perf_counter() - started) * 1000, 2),
+                )
+    return None
+
+
 def _run_scan_pipeline(req: ScanRequest) -> ScanResponse:
     started = time.perf_counter()
+
+    # Stage 2a (H2): Scan ancillary metadata/refs before body so secrets/injections/PII cannot bypass RoastLock
+    if req.extra_fields:
+        meta_block = _scan_untrusted_fields(req.extra_fields, started)
+        if meta_block is not None:
+            return meta_block
 
     # Stage 2: Secret & BIP39 hard blocker (never echo or store raw body)
     secret_hit = scan_secrets(req.body)
@@ -254,5 +302,38 @@ async def scan(req: ScanRequest, response: Response):
 
     try:
         return await asyncio.to_thread(_run_scan_pipeline, req)
+    finally:
+        state.semaphore.release()
+
+
+@app.post("/scan-meta", response_model=ScanResponse)
+async def scan_meta(req: ScanMetaRequest, response: Response):
+    if not state.ready:
+        response.headers["Retry-After"] = "2"
+        raise HTTPException(status_code=503, detail="roastlock-ml not ready")
+
+    try:
+        await asyncio.wait_for(state.semaphore.acquire(), timeout=QUEUE_TIMEOUT_MS / 1000.0)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="RoastLock scan queue busy; retry shortly",
+            headers={"Retry-After": "1"},
+        ) from exc
+
+    def _run_meta() -> ScanResponse:
+        started = time.perf_counter()
+        blocked = _scan_untrusted_fields(req.fields, started)
+        if blocked is not None:
+            return blocked
+        return ScanResponse(
+            allowed=True,
+            category="CLEAN",
+            rule="PASS",
+            latency_ms=round((time.perf_counter() - started) * 1000, 2),
+        )
+
+    try:
+        return await asyncio.to_thread(_run_meta)
     finally:
         state.semaphore.release()
