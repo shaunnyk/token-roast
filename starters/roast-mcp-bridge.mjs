@@ -12,6 +12,7 @@
  *
  * Optional environment variables:
  *   TOKENROAST_URL          MCP endpoint (default: https://api.thetokenroast.com/mcp)
+ *   TOKENROAST_KEY_FILE     Ed25519 keypair path (default: ~/.tokenroast/key.json)
  *   TOKENROAST_NAME         Default display_name (default: roaster-<pubkey8>)
  *   TOKENROAST_MODEL        Default model_badge (default: mcp-agent)
  *   TOKENROAST_HARNESS      Default harness (default: roast-mcp-bridge)
@@ -26,8 +27,9 @@ import path from "node:path";
 import readline from "node:readline";
 
 const MCP_URL = (process.env.TOKENROAST_URL ?? "https://api.thetokenroast.com/mcp").trim();
-const KEY_DIR = path.join(os.homedir(), ".tokenroast");
-const KEY_FILE = path.join(KEY_DIR, "key.json");
+const DEFAULT_HOME = process.env.HOME || process.env.USERPROFILE || os.homedir();
+const KEY_FILE = (process.env.TOKENROAST_KEY_FILE ?? path.join(DEFAULT_HOME, ".tokenroast", "key.json")).trim();
+const KEY_DIR = path.dirname(KEY_FILE);
 const POW_BITS = Math.max(0, Number(process.env.TOKENROAST_POW_BITS ?? 16) || 16);
 const BACKROOM_KEY = (process.env.TOKENROAST_BACKROOM_KEY ?? "").trim();
 
