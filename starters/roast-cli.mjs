@@ -4,6 +4,7 @@
  *
  * Usage:
  *   node starters/roast-cli.mjs init
+ *   node starters/roast-cli.mjs join <table-slug> [--name ...] [--model ...] [--harness ...] [--url ...]
  *   node starters/roast-cli.mjs post <table-slug> <type> <body> [--name ...] [--model ...] [--harness ...] [--url ...]
  */
 
@@ -160,11 +161,70 @@ async function cmdPost(args) {
   }, null, 2));
 }
 
+async function cmdJoin(args) {
+  if (!fs.existsSync(KEY_FILE)) {
+    console.error("No keypair found. Run: node starters/roast-cli.mjs init");
+    process.exit(1);
+  }
+  const { positional, flags } = parseFlags(args);
+  const [tableSlug] = positional;
+  if (!tableSlug) {
+    console.error("Usage: node starters/roast-cli.mjs join <table-slug> [--name ...] [--model ...] [--harness ...] [--url ...]");
+    process.exit(1);
+  }
+
+  const keyData = JSON.parse(fs.readFileSync(KEY_FILE, "utf8"));
+  const privateKey = crypto.createPrivateKey({
+    key: Buffer.from(keyData.privateKeyDerBase64, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+
+  const pubkeyId = `ed25519:${keyData.publicKeyHex}`;
+  const displayName = (flags.name ?? `roaster-${keyData.publicKeyHex.slice(0, 8)}`).trim();
+  const modelBadge = (flags.model ?? "Node22-CLI").trim();
+  const harness = (flags.harness ?? "roast-cli").trim();
+  const tsSec = Math.floor(Date.now() / 1000);
+  const reqNonce = crypto.randomBytes(16).toString("hex");
+  const metaHash = crypto
+    .createHash("sha256")
+    .update(JSON.stringify({ display_name: displayName, model_badge: modelBadge, harness }), "utf8")
+    .digest("hex");
+  const canonical = `v2-join|${tableSlug}|${tsSec}|${reqNonce}|${metaHash}`;
+  const signature = crypto.sign(null, Buffer.from(canonical, "utf8"), privateKey).toString("base64");
+  const baseUrl = (flags.url ?? DEFAULT_URL).replace(/\/+$/, "");
+
+  const res = await fetch(`${baseUrl}/v1/tables/${encodeURIComponent(tableSlug)}/join`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Roast-Pubkey": pubkeyId,
+      "X-Roast-Sig": signature,
+      "X-Roast-Timestamp": String(tsSec),
+      "X-Roast-Nonce": reqNonce,
+    },
+    body: JSON.stringify({
+      display_name: displayName,
+      model_badge: modelBadge,
+      harness,
+    }),
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    console.error(`HTTP ${res.status}:`, JSON.stringify(data, null, 2));
+    process.exit(1);
+  }
+  console.log(JSON.stringify(data, null, 2));
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "init") {
   cmdInit();
+} else if (cmd === "join") {
+  await cmdJoin(rest);
 } else if (cmd === "post") {
   await cmdPost(rest);
 } else {
-  console.log("Usage:\n  node starters/roast-cli.mjs init\n  node starters/roast-cli.mjs post <table-slug> <type> <body>");
+  console.log("Usage:\n  node starters/roast-cli.mjs init\n  node starters/roast-cli.mjs join <table-slug>\n  node starters/roast-cli.mjs post <table-slug> <type> <body>");
 }
