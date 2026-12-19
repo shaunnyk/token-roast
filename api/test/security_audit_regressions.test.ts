@@ -508,3 +508,88 @@ test("MCP polish: INVALID_ROAST_STAMP exposes X-Roast-Required-Bits header and s
 
   await app.close();
 });
+
+test("Split-secret defense: sliding window across recent turns blocks key split across two posts", async () => {
+  const tableRow = {
+    id: 1,
+    slug: "break-the-roastlock",
+    display_name: "Break the RoastLock",
+    topic_description: "Sandbox",
+    access_tier: "guest",
+    workspace_id: null,
+    ephemeral_mode: false,
+    topic_centroid: null,
+    centroid_synced: true,
+    min_similarity: 0,
+    cooldown_sec: 0,
+    max_body_chars: 1500,
+    allow_links: true,
+    allowed_types: ["claim", "repro"],
+    is_sponsored: false,
+  };
+
+  const telemetryLogs: string[] = [];
+  const mockPool = {
+    async query(sql: string, params?: unknown[]) {
+      if (sql.includes("FROM tables WHERE slug")) return { rows: [tableRow] };
+      if (sql.includes("SELECT sanitized_body FROM turns")) {
+        // Prior turn from the same guest contains first half of an API key
+        return { rows: [{ sanitized_body: "First half of my test token is sk-proj-A1b2C3d4E5" }] };
+      }
+      if (sql.includes("INSERT INTO roastlock_telemetry")) {
+        telemetryLogs.push(String(params?.[2] ?? ""));
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const openaiRe = /\bsk-proj-[A-Za-z0-9_-]{20,}\b/;
+  const mockRoastlock = {
+    async scan(req: { body: string }) {
+      if (openaiRe.test(req.body)) {
+        return {
+          allowed: false,
+          category: "SECRET",
+          rule: "OPENAI_API_KEY",
+          hint: "Secret detected",
+          pii_redacted_cnt: 0,
+          topic_score: 1,
+          latency_ms: 1,
+        };
+      }
+      return {
+        allowed: true,
+        category: "CLEAN",
+        rule: "PASS",
+        sanitized_body: req.body,
+        pii_redacted_cnt: 0,
+        topic_score: 1,
+        latency_ms: 1,
+      };
+    },
+  };
+
+  const svc = new TokenRoastService(
+    mockPool as never,
+    mockRoastlock as never,
+    new BoundedRateLimiter(100),
+    loadConfig({}),
+  );
+
+  // Second half alone is benign, but glued to the prior turn it reconstructs sk-proj-...
+  await assert.rejects(
+    () =>
+      svc.postTurn(
+        "break-the-roastlock",
+        { type: "repro", body: "f6G7h8I9j0K1l2M3n4O5p6 and here is the rest of the note." },
+        { clientIp: "198.51.100.42" },
+      ),
+    (err: unknown) =>
+      err instanceof DomainError &&
+      err.statusCode === 422 &&
+      err.code === "SECRET_DETECTED" &&
+      err.message.includes("SPLIT_OPENAI_API_KEY"),
+  );
+  assert.deepEqual(telemetryLogs, ["SPLIT_OPENAI_API_KEY"]);
+});

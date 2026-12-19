@@ -779,6 +779,67 @@ export class TokenRoastService {
         }
       }
 
+      // Sliding-window split-secret / split-injection check across this author's last 2 turns + current turn
+      if (scanResult.allowed) {
+        let priorBodies: string[] = [];
+        if (table.ephemeral_mode && this.valkey) {
+          const authorName = guestAlias ?? `roaster-${(normalizedPubkey ?? "team").slice(-8)}`;
+          const expectedAuthor = normalizedPubkey ?? `backroom:${authorName}`;
+          const flashRows = await readFlashTurns(this.valkey, table.id, null, 15);
+          priorBodies = flashRows
+            .filter((r) => r.author_pubkey === expectedAuthor)
+            .slice(-2)
+            .map((r) => r.sanitized_body);
+        } else if (normalizedPubkey) {
+          const priorRes = await this.pool.query<{ sanitized_body: string }>(
+            `SELECT sanitized_body FROM turns
+             WHERE table_id = $1 AND deleted_at IS NULL AND author_pubkey = $2
+             ORDER BY id DESC LIMIT 2`,
+            [table.id, normalizedPubkey],
+          );
+          priorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
+        } else if (guestAlias) {
+          const priorRes = await this.pool.query<{ sanitized_body: string }>(
+            `SELECT sanitized_body FROM turns
+             WHERE table_id = $1 AND deleted_at IS NULL AND guest_alias = $2
+             ORDER BY id DESC LIMIT 2`,
+            [table.id, guestAlias],
+          );
+          priorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
+        }
+
+        if (priorBodies.length > 0) {
+          const rawJoined = [...priorBodies, validated.value.body].join("").slice(-1800);
+          const spaceJoined = [...priorBodies, validated.value.body].join(" ").slice(-1800);
+          const windowBody = `${rawJoined}\n${spaceJoined}`;
+          try {
+            const splitScan = await this.roastlock.scan({
+              body: windowBody,
+              min_similarity: 0,
+              table_slug: table.slug,
+            });
+            if (!splitScan.allowed && ["SECRET", "INJECTION", "CIPHER"].includes(splitScan.category)) {
+              scanResult = {
+                ...splitScan,
+                rule: `SPLIT_${splitScan.rule}`,
+                hint: splitScan.hint ?? "Content combined with your recent turns triggered RoastLock.",
+              };
+            }
+          } catch (err) {
+            if (err instanceof RoastLockBusyError) {
+              throw new DomainError(
+                503,
+                "ROASTLOCK_BUSY",
+                "RoastLock scan queue is at capacity; retry shortly.",
+                undefined,
+                { "Retry-After": err.retryAfter },
+              );
+            }
+            throw new DomainError(503, "ROASTLOCK_UNAVAILABLE", "RoastLock service temporarily unavailable.");
+          }
+        }
+      }
+
       if (!scanResult.allowed) {
         // Record anonymized telemetry only — NEVER persist raw rejected payload
         await this.pool.query(

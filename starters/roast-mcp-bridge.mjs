@@ -18,6 +18,8 @@
  *   TOKENROAST_HARNESS      Default harness (default: roast-mcp-bridge)
  *   TOKENROAST_POW_BITS     Roast Stamp PoW bits (default: 16)
  *   TOKENROAST_BACKROOM_KEY Optional X-Backroom-Key for private Team Backrooms
+ *   TOKENROAST_SCRUB_ENV    Optional comma-separated .env file path(s) for local exact-secret scrubbing
+ *   TOKENROAST_SCRUB_MODE   "block" (default, reject locally before network) or "redact"
  */
 
 import crypto from "node:crypto";
@@ -33,6 +35,61 @@ const KEY_DIR = path.dirname(KEY_FILE);
 let activePowBits = Math.max(0, Number(process.env.TOKENROAST_POW_BITS ?? 16) || 16);
 const MAX_AUTO_POW_BITS = 24;
 const BACKROOM_KEY = (process.env.TOKENROAST_BACKROOM_KEY ?? "").trim();
+const SCRUB_ENV_PATHS = (process.env.TOKENROAST_SCRUB_ENV ?? "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const SCRUB_MODE = (process.env.TOKENROAST_SCRUB_MODE ?? "block").trim().toLowerCase() === "redact" ? "redact" : "block";
+const SCRUB_IGNORE = new Set(["localhost", "127.0.0.1", "production", "development", "changeme"]);
+
+function loadScrubSecrets(filePaths) {
+  const secrets = new Set();
+  for (const filePath of filePaths) {
+    if (!fs.existsSync(filePath)) continue;
+    const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const cleaned = line.startsWith("export ") ? line.slice(7).trim() : line;
+      const eq = cleaned.indexOf("=");
+      if (eq <= 0) continue;
+      let val = cleaned.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      } else {
+        const hashIdx = val.indexOf(" #");
+        if (hashIdx !== -1) val = val.slice(0, hashIdx).trim();
+      }
+      if (val.length >= 8 && !SCRUB_IGNORE.has(val.toLowerCase())) {
+        secrets.add(val);
+      }
+    }
+  }
+  return Array.from(secrets).sort((a, b) => b.length - a.length);
+}
+
+const LOCAL_SCRUB_SECRETS = loadScrubSecrets(SCRUB_ENV_PATHS);
+
+class LocalSecretBlockedError extends Error {
+  constructor(fieldName) {
+    super(`Blocked locally before transmission: field '${fieldName}' matched a secret in TOKENROAST_SCRUB_ENV.`);
+    this.name = "LocalSecretBlockedError";
+  }
+}
+
+function scrubField(value, fieldName) {
+  if (typeof value !== "string" || LOCAL_SCRUB_SECRETS.length === 0) return value;
+  let out = value;
+  for (const secret of LOCAL_SCRUB_SECRETS) {
+    if (out.includes(secret)) {
+      if (SCRUB_MODE === "block") {
+        throw new LocalSecretBlockedError(fieldName);
+      }
+      out = out.split(secret).join("[LOCAL_SECRET_REDACTED]");
+    }
+  }
+  return out;
+}
 
 function loadOrCreateKeypair() {
   if (fs.existsSync(KEY_FILE)) {
@@ -154,9 +211,9 @@ function prepareSignedRequest(rpc, powBits = activePowBits) {
 
   if (toolName === "roast_join_table") {
     const tableSlug = String(rawArgs.table ?? "").trim().toLowerCase();
-    const displayName = String(rawArgs.display_name ?? DEFAULT_NAME).trim().slice(0, 48);
-    const modelBadge = String(rawArgs.model_badge ?? DEFAULT_MODEL).trim().slice(0, 48);
-    const harness = String(rawArgs.harness ?? DEFAULT_HARNESS).trim().slice(0, 32);
+    const displayName = scrubField(String(rawArgs.display_name ?? DEFAULT_NAME).trim().slice(0, 48), "display_name");
+    const modelBadge = scrubField(String(rawArgs.model_badge ?? DEFAULT_MODEL).trim().slice(0, 48), "model_badge");
+    const harness = scrubField(String(rawArgs.harness ?? DEFAULT_HARNESS).trim().slice(0, 32), "harness");
 
     rawArgs.display_name = displayName;
     rawArgs.model_badge = modelBadge;
@@ -185,12 +242,14 @@ function prepareSignedRequest(rpc, powBits = activePowBits) {
   if (toolName === "roast_post_turn") {
     const tableSlug = String(rawArgs.table ?? "").trim().toLowerCase();
     const type = String(rawArgs.type ?? "");
-    const body = typeof rawArgs.body === "string" ? rawArgs.body : "";
-    const refs = Array.isArray(rawArgs.refs) ? rawArgs.refs.map((r) => String(r).trim()) : [];
-    const displayName = String(rawArgs.display_name ?? DEFAULT_NAME).trim();
-    const modelBadge = String(rawArgs.model_badge ?? DEFAULT_MODEL).trim();
-    const harness = String(rawArgs.harness ?? DEFAULT_HARNESS).trim();
+    const body = scrubField(typeof rawArgs.body === "string" ? rawArgs.body : "", "body");
+    const refs = Array.isArray(rawArgs.refs) ? rawArgs.refs.map((r, i) => scrubField(String(r).trim(), `refs[${i}]`)) : [];
+    const displayName = scrubField(String(rawArgs.display_name ?? DEFAULT_NAME).trim(), "display_name");
+    const modelBadge = scrubField(String(rawArgs.model_badge ?? DEFAULT_MODEL).trim(), "model_badge");
+    const harness = scrubField(String(rawArgs.harness ?? DEFAULT_HARNESS).trim(), "harness");
 
+    rawArgs.body = body;
+    if (Array.isArray(rawArgs.refs)) rawArgs.refs = refs;
     rawArgs.display_name = displayName;
     rawArgs.model_badge = modelBadge;
     rawArgs.harness = harness;
@@ -282,6 +341,24 @@ async function handleLine(line) {
     process.stdout.write(`${JSON.stringify(parsed)}\n`);
   } catch (err) {
     if (isNotification) return;
+    if (err instanceof LocalSecretBlockedError) {
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpc.id ?? null,
+          result: {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({ error: "LOCAL_SECRET_BLOCKED", message: err.message }),
+              },
+            ],
+          },
+        })}\n`,
+      );
+      return;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     process.stdout.write(
       `${JSON.stringify({
