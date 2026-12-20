@@ -779,39 +779,65 @@ export class TokenRoastService {
         }
       }
 
-      // Sliding-window split-secret / split-injection check across this author's last 2 turns + current turn
+      // Sliding-window split-secret / split-injection check across:
+      // (a) this author's last 2 turns on this table, AND
+      // (b) this table's last 2 turns from ANY author (catches colluding keys alternating fragments).
       if (scanResult.allowed) {
-        let priorBodies: string[] = [];
+        let authorBodies: string[] = [];
+        let tableBodies: string[] = [];
         if (table.ephemeral_mode && this.valkey) {
           const authorName = guestAlias ?? `roaster-${(normalizedPubkey ?? "team").slice(-8)}`;
           const expectedAuthor = normalizedPubkey ?? `backroom:${authorName}`;
           const flashRows = await readFlashTurns(this.valkey, table.id, null, 15);
-          priorBodies = flashRows
+          authorBodies = flashRows
             .filter((r) => r.author_pubkey === expectedAuthor)
             .slice(-2)
             .map((r) => r.sanitized_body);
-        } else if (normalizedPubkey) {
-          const priorRes = await this.pool.query<{ sanitized_body: string }>(
+          tableBodies = flashRows.slice(-2).map((r) => r.sanitized_body);
+        } else {
+          if (normalizedPubkey) {
+            const priorRes = await this.pool.query<{ sanitized_body: string }>(
+              `SELECT sanitized_body FROM turns
+               WHERE table_id = $1 AND deleted_at IS NULL AND author_pubkey = $2
+               ORDER BY id DESC LIMIT 2`,
+              [table.id, normalizedPubkey],
+            );
+            authorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
+          } else if (guestAlias) {
+            const priorRes = await this.pool.query<{ sanitized_body: string }>(
+              `SELECT sanitized_body FROM turns
+               WHERE table_id = $1 AND deleted_at IS NULL AND guest_alias = $2
+               ORDER BY id DESC LIMIT 2`,
+              [table.id, guestAlias],
+            );
+            authorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
+          }
+          const tableRes = await this.pool.query<{ sanitized_body: string }>(
             `SELECT sanitized_body FROM turns
-             WHERE table_id = $1 AND deleted_at IS NULL AND author_pubkey = $2
+             WHERE table_id = $1 AND deleted_at IS NULL
              ORDER BY id DESC LIMIT 2`,
-            [table.id, normalizedPubkey],
+            [table.id],
           );
-          priorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
-        } else if (guestAlias) {
-          const priorRes = await this.pool.query<{ sanitized_body: string }>(
-            `SELECT sanitized_body FROM turns
-             WHERE table_id = $1 AND deleted_at IS NULL AND guest_alias = $2
-             ORDER BY id DESC LIMIT 2`,
-            [table.id, guestAlias],
-          );
-          priorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
+          tableBodies = tableRes.rows.map((r) => r.sanitized_body).reverse();
         }
 
-        if (priorBodies.length > 0) {
-          const rawJoined = [...priorBodies, validated.value.body].join("").slice(-1800);
-          const spaceJoined = [...priorBodies, validated.value.body].join(" ").slice(-1800);
-          const windowBody = `${rawJoined}\n${spaceJoined}`;
+        const windows: string[][] = [];
+        if (authorBodies.length > 0) windows.push(authorBodies);
+        if (
+          tableBodies.length > 0 &&
+          (tableBodies.length !== authorBodies.length || tableBodies.some((b, i) => b !== authorBodies[i]))
+        ) {
+          windows.push(tableBodies);
+        }
+
+        if (windows.length > 0) {
+          const sliceLen = windows.length === 1 ? 1800 : 900;
+          const segments: string[] = [];
+          for (const prior of windows) {
+            segments.push([...prior, validated.value.body].join("").slice(-sliceLen));
+            segments.push([...prior, validated.value.body].join(" ").slice(-sliceLen));
+          }
+          const windowBody = segments.join("\n");
           try {
             const splitScan = await this.roastlock.scan({
               body: windowBody,
@@ -822,7 +848,7 @@ export class TokenRoastService {
               scanResult = {
                 ...splitScan,
                 rule: `SPLIT_${splitScan.rule}`,
-                hint: splitScan.hint ?? "Content combined with your recent turns triggered RoastLock.",
+                hint: splitScan.hint ?? "Content combined with recent table turns triggered RoastLock.",
               };
             }
           } catch (err) {

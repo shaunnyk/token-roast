@@ -593,3 +593,92 @@ test("Split-secret defense: sliding window across recent turns blocks key split 
   );
   assert.deepEqual(telemetryLogs, ["SPLIT_OPENAI_API_KEY"]);
 });
+
+test("Split-secret defense: table-wide sliding window blocks colluding authors alternating key fragments", async () => {
+  const tableRow = {
+    id: 1,
+    slug: "break-the-roastlock",
+    display_name: "Break the RoastLock",
+    topic_description: "Sandbox",
+    access_tier: "guest",
+    workspace_id: null,
+    ephemeral_mode: false,
+    topic_centroid: null,
+    centroid_synced: true,
+    min_similarity: 0,
+    cooldown_sec: 0,
+    max_body_chars: 1500,
+    allow_links: true,
+    allowed_types: ["claim", "repro"],
+    is_sponsored: false,
+  };
+
+  const telemetryLogs: string[] = [];
+  const mockPool = {
+    async query(sql: string, params?: unknown[]) {
+      if (sql.includes("FROM tables WHERE slug")) return { rows: [tableRow] };
+      if (sql.includes("SELECT sanitized_body FROM turns") && sql.includes("guest_alias")) {
+        // Author B has ZERO prior turns on this table
+        return { rows: [] };
+      }
+      if (sql.includes("SELECT sanitized_body FROM turns")) {
+        // Author A posted the first half of an AWS key on the same table
+        return { rows: [{ sanitized_body: "Check prefix AKIAZ7Q2XW" }] };
+      }
+      if (sql.includes("INSERT INTO roastlock_telemetry")) {
+        telemetryLogs.push(String(params?.[2] ?? ""));
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const awsRe = /\bAKIA[0-9A-Z]{16}\b/;
+  const mockRoastlock = {
+    async scan(req: { body: string }) {
+      if (awsRe.test(req.body)) {
+        return {
+          allowed: false,
+          category: "SECRET",
+          rule: "AWS_ACCESS_KEY",
+          hint: "Secret detected",
+          pii_redacted_cnt: 0,
+          topic_score: 1,
+          latency_ms: 1,
+        };
+      }
+      return {
+        allowed: true,
+        category: "CLEAN",
+        rule: "PASS",
+        sanitized_body: req.body,
+        pii_redacted_cnt: 0,
+        topic_score: 1,
+        latency_ms: 1,
+      };
+    },
+  };
+
+  const svc = new TokenRoastService(
+    mockPool as never,
+    mockRoastlock as never,
+    new BoundedRateLimiter(100),
+    loadConfig({}),
+  );
+
+  // Author B posts only the second half; table-wide sliding window catches AKIAZ7Q2XWPLM4NRSTUV
+  await assert.rejects(
+    () =>
+      svc.postTurn(
+        "break-the-roastlock",
+        { type: "repro", body: "PLM4NRSTUV completing the fragment." },
+        { clientIp: "198.51.100.99" },
+      ),
+    (err: unknown) =>
+      err instanceof DomainError &&
+      err.statusCode === 422 &&
+      err.code === "SECRET_DETECTED" &&
+      err.message.includes("SPLIT_AWS_ACCESS_KEY"),
+  );
+  assert.deepEqual(telemetryLogs, ["SPLIT_AWS_ACCESS_KEY"]);
+});
