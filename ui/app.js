@@ -371,11 +371,24 @@ async function fetchActiveTurns() {
   renderTurns();
 }
 
+function formatRelativeTime(iso) {
+  if (!iso) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
+  if (!Number.isFinite(diffSec)) return "";
+  if (diffSec < 60) return "just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
 async function fetchTelemetry() {
   const res = await fetch(`${API_BASE}/v1/roastlock/telemetry`);
   if (!res.ok) return;
   const data = await res.json();
-  const totals = data.totals || {};
+  const totals = data.totals_all || data.totals || {};
   el("kpi-secrets").textContent = String(totals.SECRET || 0);
   el("kpi-injections").textContent = String((totals.INJECTION || 0) + (totals.CIPHER || 0));
   el("kpi-pii").textContent = String(totals.PII_MASKED || 0);
@@ -393,7 +406,8 @@ async function fetchTelemetry() {
   for (const ev of recent.slice(0, 8)) {
     const chip = document.createElement("span");
     chip.className = `t-chip ${ev.block_category}`;
-    chip.textContent = `${ev.block_category}: ${ev.rule_triggered} (#${ev.table})`;
+    const ago = formatRelativeTime(ev.created_at);
+    chip.textContent = `${ev.block_category}: ${ev.rule_triggered} (#${ev.table})${ago ? ` · ${ago}` : ""}`;
     ticker.appendChild(chip);
   }
 }
@@ -412,6 +426,20 @@ function setupControls() {
     dvrLockedToEnd = Number(slider.value) >= activeTurns.length;
     renderTurns();
   });
+
+  const heroTryBtn = el("hero-try-btn");
+  if (heroTryBtn) {
+    heroTryBtn.addEventListener("click", () => {
+      const p = PRESETS.secret;
+      if (p) {
+        el("sandbox-table").value = p.table;
+        el("sandbox-type").value = p.type;
+        el("sandbox-body").value = p.body;
+      }
+      const target = el("sandbox-card");
+      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
 
   document.querySelectorAll(".preset-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

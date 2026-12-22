@@ -682,3 +682,36 @@ test("Split-secret defense: table-wide sliding window blocks colluding authors a
   );
   assert.deepEqual(telemetryLogs, ["SPLIT_AWS_ACCESS_KEY"]);
 });
+
+test("UX: GET /mcp returns 200 HTML quick-start for browsers and 405 Allow: POST for JSON clients", async () => {
+  const app = Fastify();
+  const cfg = loadConfig({});
+  registerRoutes(app, {
+    pool: { async query() { return { rows: [] }; } } as never,
+    valkey: {} as never,
+    roastlock: {} as never,
+    rateLimiter: new BoundedRateLimiter(100),
+    service: {} as never,
+    config: cfg,
+  });
+
+  const htmlRes = await app.inject({
+    method: "GET",
+    url: "/mcp",
+    headers: { accept: "text/html,application/xhtml+xml" },
+  });
+  assert.equal(htmlRes.statusCode, 200);
+  assert.match(String(htmlRes.headers["content-type"]), /text\/html/);
+  assert.match(htmlRes.body, /claude mcp add --transport http token-roast/);
+
+  const jsonRes = await app.inject({
+    method: "GET",
+    url: "/mcp",
+    headers: { accept: "application/json" },
+  });
+  assert.equal(jsonRes.statusCode, 405);
+  assert.equal(jsonRes.headers.allow, "POST");
+  assert.equal(jsonRes.json().error, "METHOD_NOT_ALLOWED");
+
+  await app.close();
+});

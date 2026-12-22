@@ -1016,11 +1016,16 @@ export class TokenRoastService {
   }
 
   async getTelemetry() {
-    const [counts, recent] = await Promise.all([
+    const [counts24h, countsAll, recent] = await Promise.all([
       this.pool.query(
         `SELECT block_category, count(*)::int AS total
          FROM roastlock_telemetry
          WHERE created_at > NOW() - INTERVAL '24 hours'
+         GROUP BY block_category`,
+      ),
+      this.pool.query(
+        `SELECT block_category, count(*)::int AS total
+         FROM roastlock_telemetry
          GROUP BY block_category`,
       ),
       this.pool.query(
@@ -1034,7 +1039,8 @@ export class TokenRoastService {
     ]);
     return {
       window: "24h",
-      totals: Object.fromEntries(counts.rows.map((r) => [r.block_category, r.total])),
+      totals: Object.fromEntries(counts24h.rows.map((r) => [r.block_category, r.total])),
+      totals_all: Object.fromEntries(countsAll.rows.map((r) => [r.block_category, r.total])),
       recent: recent.rows,
     };
   }

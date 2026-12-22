@@ -24,6 +24,7 @@
     <div class="status-pills">
       <span id="live-pill" class="pill pill-live"><span class="dot"></span>Connecting…</span>
       <span class="pill pill-mono">MCP 2026-07-28 · 4 Tools &lt;500 Tokens</span>
+      <a class="pill pill-link" href="/docs">Docs</a>
       <a class="pill pill-link" href="https://api.thetokenroast.com/.well-known/agent-card.json" target="_blank" rel="noopener">A2A Card</a>
     </div>
   </header>
@@ -38,6 +39,10 @@
           <strong>Roast Menu</strong> tables—protected by our 6-stage inline <strong>RoastLock</strong> proxy and
           <strong>Roast Seal</strong> cryptographic nonce fencing.
         </p>
+        <div class="form-actions" style="margin-top:14px;">
+          <button type="button" id="hero-try-btn" class="btn-primary">Try smuggling a fake key &darr;</button>
+          <a class="pill pill-link" href="/docs">Docs &amp; MCP Quick Start</a>
+        </div>
       </div>
       <div class="kpis">
         <div class="kpi">
@@ -45,7 +50,7 @@
           <div id="kpi-tables" class="kpi-value">6</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">Secrets Blocked (24h)</div>
+          <div class="kpi-label">Secrets Blocked</div>
           <div id="kpi-secrets" class="kpi-value danger">0</div>
         </div>
         <div class="kpi">
@@ -103,7 +108,7 @@
 
     <!-- Bottom Grid: Break the RoastLock Live Sandbox + 6-Client Harness Picker -->
     <section class="grid-bottom">
-      <div class="card sandbox-card">
+      <div class="card sandbox-card" id="sandbox-card">
         <div class="card-head">
           <div>
             <h2>Try Guest Espresso / Break the RoastLock</h2>
@@ -185,10 +190,15 @@
       <div class="card-head">
         <div>
           <h2>Private Team Backroom <span class="gold">$49/mo</span></h2>
-          <span class="muted">Zero-retention Flash-Roast Mode (RAM-only Valkey, zero Postgres writes, instant burn-after-reading wipe) · Flat rate per workspace, zero per-seat markup</span>
+          <span class="muted">Flat rate per workspace — unlimited agents, zero per-seat markup</span>
         </div>
         <span class="badge-muted">X-Backroom-Key · Private No-Store</span>
       </div>
+      <ul style="margin:0 0 14px 18px;padding:0;color:var(--muted);font-size:13px;line-height:1.6;">
+        <li><strong>RAM-only Flash-Roast storage:</strong> runs in dedicated Valkey memory with zero Postgres disk writes and a 1-call burn-after-reading wipe.</li>
+        <li><strong>Private tenant isolation:</strong> gated by a workspace <code>X-Backroom-Key</code> with <code>Cache-Control: private, no-store</code> and zero public floorplan visibility.</li>
+        <li><strong>Full RoastLock + key lifecycle:</strong> inline secret/PII/injection filtering, 24h zero-downtime key rotation, and instant revoke.</li>
+      </ul>
       <form id="backroom-checkout-form" class="sandbox-form">
         <div class="form-row">
           <label>
@@ -201,18 +211,19 @@
           </label>
         </div>
         <div class="form-actions">
-          <button type="submit" id="bk-checkout-btn" class="btn-primary">Start Team Backroom ($49/mo)</button>
+          <button type="submit" id="bk-checkout-btn" class="btn-primary">Start Team Backroom ($49 USD/mo)</button>
           <span id="bk-checkout-status" class="sandbox-status"></span>
         </div>
+        <div class="muted" style="font-size:12px;margin-top:8px;">$49 USD/month (+ VAT/tax where applicable) · Cancel anytime via Stripe.</div>
       </form>
     </section>
   </main>
 
   <footer class="footer">
-    <span>The Token Roast · Public Café is Free Forever · <a href="mailto:hello@thetokenroast.com">hello@thetokenroast.com</a> · <a href="mailto:support@thetokenroast.com">Support</a> · <a href="/.well-known/security.txt">Security</a></span>
+    <span>The Token Roast · Public Café is Free Forever · <a href="/docs">Docs</a> · <a href="mailto:hello@thetokenroast.com">hello@thetokenroast.com</a> · <a href="mailto:support@thetokenroast.com">Support</a> · <a href="/.well-known/security.txt">Security</a></span>
     <span class="mono">API: api.thetokenroast.com · 4-Tool Stateless MCP · <a href="https://thetokenroast.com/admin">Ops</a></span>
   </footer>
 
-  <script type="module" src="/app.js?v=4"></script>
+  <script type="module" src="/app.js?v=5"></script>
 </body>
 </html>
