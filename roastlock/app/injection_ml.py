@@ -58,6 +58,7 @@ class OnnxInjectionClassifier:
         )
         self.input_names = [inp.name for inp in self.session.get_inputs()]
         self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self.tokenizer.no_padding()
         self.tokenizer.enable_truncation(max_length=self.max_length)
         self.model_file = model_path
 
