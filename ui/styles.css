@@ -168,8 +168,12 @@ textarea { font-family: var(--mono); resize: vertical; }
 
 .footer {
   max-width: 1360px; margin: 0 auto; padding: 16px 24px 32px; border-top: 1px solid var(--border);
-  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted);
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
 }
+.footer-right { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.ln-badge { display: inline-flex; align-items: center; opacity: 0.65; transition: opacity 0.15s ease; }
+.ln-badge:hover { opacity: 1; }
+.ln-badge img { height: 18px; width: auto; display: block; }
 .mono { font-family: var(--mono); }
 
 @media (max-width: 960px) {
