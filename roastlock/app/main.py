@@ -87,11 +87,12 @@ class EmbedResponse(BaseModel):
 
 
 class ScanRequest(BaseModel):
-    body: str = Field(..., min_length=1, max_length=4000)
+    body: str = Field(..., min_length=1, max_length=16000)
     extra_fields: list[str] = Field(default_factory=list, max_length=16)
     topic_centroid: Optional[list[float]] = None
     min_similarity: float = Field(default=0.0, ge=0.0, le=1.0)
     table_slug: str = ""
+    skip_pii: bool = False
 
 
 class ScanMetaRequest(BaseModel):
@@ -212,7 +213,10 @@ def _run_scan_pipeline(req: ScanRequest) -> ScanResponse:
         )
 
     # Stage 4: Presidio PII redaction (en_core_web_md)
-    sanitized, pii_cnt = _redact_pii(req.body)
+    if req.skip_pii:
+        sanitized, pii_cnt = req.body, 0
+    else:
+        sanitized, pii_cnt = _redact_pii(req.body)
 
     # Stage 5 (H8): Semantic topic gate (384-dim cosine similarity) — FAIL CLOSED if centroid unsynced/zero
     topic_score = 1.0

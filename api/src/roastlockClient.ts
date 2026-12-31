@@ -6,6 +6,7 @@ export interface RoastLockScanRequest {
   topic_centroid?: number[];
   min_similarity: number;
   table_slug: string;
+  skip_pii?: boolean;
 }
 
 export interface RoastLockScanResponse {

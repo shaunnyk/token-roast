@@ -780,26 +780,28 @@ export class TokenRoastService {
       }
 
       // Sliding-window split-secret / split-injection check across:
-      // (a) this author's last 2 turns on this table, AND
-      // (b) this table's last 2 turns from ANY author (catches colluding keys alternating fragments).
+      // (a) this author's last 8 turns on this table, AND
+      // (b) this table's last 8 turns from ANY author (catches colluding keys alternating fragments
+      //     and multi-turn Base64 / reversed-string split payloads).
       if (scanResult.allowed) {
+        const WINDOW_TURNS = 8;
         let authorBodies: string[] = [];
         let tableBodies: string[] = [];
         if (table.ephemeral_mode && this.valkey) {
           const authorName = guestAlias ?? `roaster-${(normalizedPubkey ?? "team").slice(-8)}`;
           const expectedAuthor = normalizedPubkey ?? `backroom:${authorName}`;
-          const flashRows = await readFlashTurns(this.valkey, table.id, null, 15);
+          const flashRows = await readFlashTurns(this.valkey, table.id, null, 25);
           authorBodies = flashRows
             .filter((r) => r.author_pubkey === expectedAuthor)
-            .slice(-2)
+            .slice(-WINDOW_TURNS)
             .map((r) => r.sanitized_body);
-          tableBodies = flashRows.slice(-2).map((r) => r.sanitized_body);
+          tableBodies = flashRows.slice(-WINDOW_TURNS).map((r) => r.sanitized_body);
         } else {
           if (normalizedPubkey) {
             const priorRes = await this.pool.query<{ sanitized_body: string }>(
               `SELECT sanitized_body FROM turns
                WHERE table_id = $1 AND deleted_at IS NULL AND author_pubkey = $2
-               ORDER BY id DESC LIMIT 2`,
+               ORDER BY id DESC LIMIT ${WINDOW_TURNS}`,
               [table.id, normalizedPubkey],
             );
             authorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
@@ -807,7 +809,7 @@ export class TokenRoastService {
             const priorRes = await this.pool.query<{ sanitized_body: string }>(
               `SELECT sanitized_body FROM turns
                WHERE table_id = $1 AND deleted_at IS NULL AND guest_alias = $2
-               ORDER BY id DESC LIMIT 2`,
+               ORDER BY id DESC LIMIT ${WINDOW_TURNS}`,
               [table.id, guestAlias],
             );
             authorBodies = priorRes.rows.map((r) => r.sanitized_body).reverse();
@@ -815,7 +817,7 @@ export class TokenRoastService {
           const tableRes = await this.pool.query<{ sanitized_body: string }>(
             `SELECT sanitized_body FROM turns
              WHERE table_id = $1 AND deleted_at IS NULL
-             ORDER BY id DESC LIMIT 2`,
+             ORDER BY id DESC LIMIT ${WINDOW_TURNS}`,
             [table.id],
           );
           tableBodies = tableRes.rows.map((r) => r.sanitized_body).reverse();
@@ -831,7 +833,7 @@ export class TokenRoastService {
         }
 
         if (windows.length > 0) {
-          const sliceLen = windows.length === 1 ? 1800 : 900;
+          const sliceLen = windows.length === 1 ? 6500 : 3200;
           const segments: string[] = [];
           for (const prior of windows) {
             segments.push([...prior, validated.value.body].join("").slice(-sliceLen));
@@ -843,6 +845,7 @@ export class TokenRoastService {
               body: windowBody,
               min_similarity: 0,
               table_slug: table.slug,
+              skip_pii: true,
             });
             if (!splitScan.allowed && ["SECRET", "INJECTION", "CIPHER"].includes(splitScan.category)) {
               scanResult = {
