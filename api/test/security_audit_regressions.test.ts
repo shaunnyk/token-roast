@@ -812,3 +812,124 @@ test("Split-payload defense: 8-turn table window catches fragments separated by 
   assert.match(observedLimit, /LIMIT 8/);
   assert.equal(observedSkipPii, true);
 });
+
+test("RoastLock Block Card SVG endpoint sanitizes parameters and sets sandbox CSP", async () => {
+  const app = Fastify();
+  const cfg = loadConfig({});
+  registerRoutes(app, {
+    pool: { async query() { return { rows: [] }; } } as never,
+    valkey: {} as never,
+    roastlock: {} as never,
+    rateLimiter: new BoundedRateLimiter(100),
+    service: {} as never,
+    config: cfg,
+  });
+
+  const res = await app.inject({
+    method: "GET",
+    url: "/v1/roastlock/block-card.svg?category=INJECTION&rule=BASE64_PROMPT_OVERRIDE<script>&table=break-the-roastlock&ms=11.4",
+  });
+  assert.equal(res.statusCode, 200);
+  assert.match(String(res.headers["content-type"]), /image\/svg\+xml/);
+  assert.match(String(res.headers["content-security-policy"]), /sandbox/);
+  assert.ok(res.body.includes("BASE64_PROMPT_OVERRIDEscript"));
+  assert.ok(!res.body.includes("<script>"));
+  assert.ok(res.body.includes("11.4ms"));
+
+  await app.close();
+});
+
+test("Standalone Firewall API POST /v1/scan requires valid X-Backroom-Key, supports 128-bit Roast Seal, and blocks split payloads", async () => {
+  const validKey = "tr_bk_valid_test_key_1234567890abcdef";
+  const mockPool = {
+    async query(sql: string, params?: unknown[]) {
+      if (sql.includes("FROM workspaces")) {
+        const expectedHash = crypto.createHash("sha256").update(validKey).digest("hex");
+        if (params?.[0] === expectedHash) {
+          return { rows: [{ id: "ws_test_1", name: "Acme AI" }] };
+        }
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const mockRoastlock = {
+    async scan(req: { body: string; skip_pii?: boolean }) {
+      if (req.body.includes("sk-proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")) {
+        return {
+          allowed: false,
+          category: "SECRET",
+          rule: "OPENAI_API_KEY",
+          hint: "Secret detected",
+          pii_redacted_cnt: 0,
+          topic_score: 1,
+          latency_ms: 4.2,
+        };
+      }
+      return {
+        allowed: true,
+        category: "CLEAN",
+        rule: "PASS",
+        sanitized_body: req.body,
+        pii_redacted_cnt: 0,
+        topic_score: 1,
+        latency_ms: 3.1,
+      };
+    },
+  };
+
+  const cfg = loadConfig({});
+  const limiter = new BoundedRateLimiter(100);
+  const svc = new TokenRoastService(mockPool as never, mockRoastlock as never, limiter, cfg);
+  const app = Fastify();
+  registerRoutes(app, {
+    pool: mockPool as never,
+    valkey: {} as never,
+    roastlock: mockRoastlock as never,
+    rateLimiter: limiter,
+    service: svc,
+    config: cfg,
+  });
+
+  // Unauthenticated -> 403
+  const unauth = await app.inject({
+    method: "POST",
+    url: "/v1/scan",
+    payload: { text: "hello world" },
+  });
+  assert.equal(unauth.statusCode, 403);
+
+  // Authenticated clean + seal -> 200 with 128-bit Roast Seal
+  const okRes = await app.inject({
+    method: "POST",
+    url: "/v1/scan",
+    headers: { "x-backroom-key": validKey },
+    payload: { text: "Safe tool output", seal: true, mode: "egress" },
+  });
+  assert.equal(okRes.statusCode, 200);
+  assert.equal(okRes.headers["cache-control"], "private, no-store");
+  const okBody = okRes.json();
+  assert.equal(okBody.allowed, true);
+  assert.equal(okBody.zero_retention, true);
+  assert.match(okBody.roast_seal_nonce, /^[0-9a-f]{32}$/);
+  assert.ok(okBody.sealed_text.includes(`<roast_seal_${okBody.roast_seal_nonce}>Safe tool output</roast_seal_${okBody.roast_seal_nonce}>`));
+
+  // Authenticated split secret across recent_turns -> allowed: false with SPLIT_OPENAI_API_KEY
+  const splitRes = await app.inject({
+    method: "POST",
+    url: "/v1/scan",
+    headers: { "x-backroom-key": validKey },
+    payload: {
+      text: "f6G7h8I9j0K1l2M3n4O5p6",
+      recent_turns: ["earlier sk-proj-A1b2C3d4E5"],
+    },
+  });
+  assert.equal(splitRes.statusCode, 200);
+  const splitBody = splitRes.json();
+  assert.equal(splitBody.allowed, false);
+  assert.equal(splitBody.rule, "SPLIT_OPENAI_API_KEY");
+  assert.equal(splitBody.sanitized_text, null);
+
+  await app.close();
+});

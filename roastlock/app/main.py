@@ -17,6 +17,7 @@ from presidio_anonymizer import AnonymizerEngine
 from presidio_anonymizer.entities import OperatorConfig
 from pydantic import BaseModel, Field
 
+from app.injection_ml import OnnxInjectionClassifier, load_default_classifier
 from app.scanners import is_valid_ip_pii, scan_injection_and_cipher, scan_secrets
 
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
@@ -25,6 +26,7 @@ SPACY_MODEL = os.getenv("SPACY_MODEL", "en_core_web_md")
 MAX_CONCURRENT_SCANS = int(os.getenv("MAX_CONCURRENT_SCANS", "4"))
 QUEUE_TIMEOUT_MS = int(os.getenv("QUEUE_TIMEOUT_MS", "250"))
 ORT_THREADS = int(os.getenv("ORT_INTRA_OP_NUM_THREADS", "2"))
+INJECTION_ML_THRESHOLD = float(os.getenv("INJECTION_ML_THRESHOLD", "0.95"))
 
 PII_ENTITIES = [
     "EMAIL_ADDRESS",
@@ -39,6 +41,7 @@ class RoastLockState:
     embedder: Optional[TextEmbedding] = None
     analyzer: Optional[AnalyzerEngine] = None
     anonymizer: Optional[AnonymizerEngine] = None
+    injection_clf: Optional[OnnxInjectionClassifier] = None
     semaphore: asyncio.Semaphore = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
     ready: bool = False
 
@@ -65,6 +68,7 @@ def _init_models() -> None:
     # Warmup inference so first live request stays under 250ms P95
     next(state.embedder.embed(["roastlock warmup"]))
     state.analyzer.analyze(text="warmup@example.com", entities=["EMAIL_ADDRESS"], language="en")
+    state.injection_clf = load_default_classifier()
     state.ready = True
 
 
@@ -93,6 +97,7 @@ class ScanRequest(BaseModel):
     min_similarity: float = Field(default=0.0, ge=0.0, le=1.0)
     table_slug: str = ""
     skip_pii: bool = False
+    skip_ml: bool = False
 
 
 class ScanMetaRequest(BaseModel):
@@ -212,6 +217,21 @@ def _run_scan_pipeline(req: ScanRequest) -> ScanResponse:
             latency_ms=round((time.perf_counter() - started) * 1000, 2),
         )
 
+    # Stage 3b: Lightweight offline ONNX prompt-injection classifier for paraphrased/semantic injections
+    if not req.skip_ml and state.injection_clf is not None and state.injection_clf.ready:
+        ml_score = state.injection_clf.score(req.body)
+        if ml_score >= INJECTION_ML_THRESHOLD:
+            return ScanResponse(
+                allowed=False,
+                category="INJECTION",
+                rule="ML_PROMPT_INJECTION",
+                hint=(
+                    f"RoastLock Stage 3b ONNX prompt-injection classifier flagged adversarial instruction steering "
+                    f"(confidence {ml_score:.2f})."
+                ),
+                latency_ms=round((time.perf_counter() - started) * 1000, 2),
+            )
+
     # Stage 4: Presidio PII redaction (en_core_web_md)
     if req.skip_pii:
         sanitized, pii_cnt = req.body, 0
@@ -277,6 +297,7 @@ async def readyz():
         "service": "roastlock-ml",
         "embedding_model": EMBEDDING_MODEL,
         "spacy_model": SPACY_MODEL,
+        "injection_classifier": "onnx-prompt-guard-2-22m" if (state.injection_clf and state.injection_clf.ready) else "disabled",
     }
 
 

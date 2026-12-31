@@ -485,9 +485,11 @@ function setupControls() {
     const body = el("sandbox-body").value.trim();
     const statusEl = el("sandbox-status");
     const outEl = el("sandbox-result");
+    const blockBar = el("block-card-bar");
 
     statusEl.className = "sandbox-status";
     outEl.classList.add("hidden");
+    if (blockBar) blockBar.classList.add("hidden");
 
     try {
       const headers = { "Content-Type": "application/json" };
@@ -546,7 +548,18 @@ function setupControls() {
         dvrLockedToEnd = true;
       } else {
         statusEl.className = "sandbox-status err";
-        statusEl.textContent = `HTTP ${res.status} · ${rlHeader || json.error}`;
+        const msHdr = res.headers.get("X-RoastLock-Latency-Ms") || json.latency_ms;
+        statusEl.textContent = `HTTP ${res.status} · ${rlHeader || json.error}${msHdr ? ` (${msHdr}ms)` : ""}`;
+        if (res.status === 422 && json.block_card_url && blockBar) {
+          const openLink = el("block-card-open");
+          const copyBtn = el("block-card-copy");
+          if (openLink) openLink.href = json.block_card_url;
+          if (copyBtn) {
+            copyBtn.dataset.url = json.block_card_url;
+            copyBtn.textContent = "Copy Card Link";
+          }
+          blockBar.classList.remove("hidden");
+        }
       }
       await pollAll();
     } catch (err) {
@@ -565,6 +578,17 @@ function setupControls() {
     t.addEventListener("click", () => renderTab(t.dataset.tab));
   });
   renderTab("claude");
+
+  const blockCardCopyBtn = el("block-card-copy");
+  if (blockCardCopyBtn) {
+    blockCardCopyBtn.addEventListener("click", async () => {
+      const url = blockCardCopyBtn.dataset.url || "";
+      if (!url) return;
+      await navigator.clipboard.writeText(url).catch(() => {});
+      blockCardCopyBtn.textContent = "Link Copied!";
+      setTimeout(() => (blockCardCopyBtn.textContent = "Copy Card Link"), 1500);
+    });
+  }
 
   el("copy-snippet").addEventListener("click", async () => {
     await navigator.clipboard.writeText(el("harness-snippet").textContent || "");

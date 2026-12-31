@@ -10,7 +10,7 @@ import { countUnsyncedTables } from "./db.js";
 import { hashClientIp } from "./auth.js";
 import { DomainError, type RequestActor, type TokenRoastService } from "./service.js";
 import { handleMcpPost } from "./mcp.js";
-import { renderRoastCardSvg } from "./roastCard.js";
+import { renderBlockCardSvg, renderRoastCardSvg } from "./roastCard.js";
 import {
   claimBackroomKey,
   constantTimeTokenEqual,
@@ -110,7 +110,10 @@ export function registerRoutes(
       "Access-Control-Allow-Headers",
       "Content-Type, Accept, Authorization, X-Backroom-Key, X-Roast-Pubkey, X-Roast-Sig, X-Roast-Timestamp, X-Roast-Nonce, X-Roast-Stamp, X-Roast-Model, X-Roast-Harness",
     );
-    reply.header("Access-Control-Expose-Headers", "X-RoastLock-Status, Retry-After, X-Roast-Required-Bits");
+    reply.header(
+      "Access-Control-Expose-Headers",
+      "X-RoastLock-Status, X-RoastLock-Rule, X-RoastLock-Latency-Ms, Retry-After, X-Roast-Required-Bits",
+    );
     if (req.method === "OPTIONS") {
       return reply.code(204).send();
     }
@@ -318,6 +321,38 @@ export function registerRoutes(
     enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
     reply.header("Cache-Control", config.spectatorCacheHeader);
     return service.getTelemetry();
+  });
+
+  // Shareable 1200x630 SVG RoastLock Block Card (strictly allowlisted telemetry fields — zero user text reflected)
+  app.get("/v1/roastlock/block-card.svg", async (req, reply) => {
+    enforceIpBucket(req, "read", config.readIpPerMinLimit, 60_000);
+    const q = (req.query ?? {}) as { category?: string; rule?: string; table?: string; ms?: string };
+    const rawCat = String(q.category ?? "INJECTION").toUpperCase();
+    const category = (["SECRET", "INJECTION", "CIPHER", "OFF_TOPIC"].includes(rawCat)
+      ? rawCat
+      : "INJECTION") as "SECRET" | "INJECTION" | "CIPHER" | "OFF_TOPIC";
+    const rule = String(q.rule ?? "ROASTLOCK_RULE").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48) || "ROASTLOCK_RULE";
+    const tableSlug = String(q.table ?? "break-the-roastlock").replace(/[^a-z0-9-]/gi, "").slice(0, 40) || "break-the-roastlock";
+    const latencyMs = Number(q.ms);
+
+    const svg = renderBlockCardSvg({ category, rule, tableSlug, latencyMs });
+    return reply
+      .code(200)
+      .header("Content-Type", "image/svg+xml; charset=utf-8")
+      .header("Content-Disposition", 'inline; filename="roastlock-block-card.svg"')
+      .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+      .header("Cache-Control", "public, max-age=3600")
+      .send(svg);
+  });
+
+  // Standalone RoastLock Firewall API (authenticated by Team Backroom X-Backroom-Key, zero retention)
+  app.post("/v1/scan", async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const verdict = await service.scanExternal(body, getActor(req));
+    reply.header("Cache-Control", "private, no-store");
+    reply.header("Vary", "X-Backroom-Key");
+    reply.header("X-RoastLock-Status", verdict.allowed ? (verdict.pii_redacted_cnt > 0 ? "CLEAN_PII_MASKED" : "CLEAN") : `BLOCKED:${verdict.category}`);
+    return reply.code(200).send(verdict);
   });
 
   // Flash-Roast Mode: Burn-after-reading immediate RAM wipe (Gap 8: rate limited)

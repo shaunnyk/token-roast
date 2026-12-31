@@ -27,6 +27,11 @@ RUN mkdir -p /models \
     && python -c "from fastembed import TextEmbedding; m = TextEmbedding('BAAI/bge-small-en-v1.5', cache_dir='/models'); print('embed_dim=', len(next(m.embed(['roastlock warmup']))))" \
     && chmod -R a+rX /models
 
+# Pre-bake quantized Llama-Prompt-Guard-2-22M ONNX classifier (pinned revision) for Stage 3b offline inference
+RUN mkdir -p /models/prompt-guard \
+    && python -c "from huggingface_hub import hf_hub_download; rev='2b65be318c146171cb8972eb2b6b15071ede2b72'; repo='rudyvdbrink/Llama-Prompt-Guard-2-22M-onnx'; [hf_hub_download(repo_id=repo, filename=f, revision=rev, local_dir='/models/prompt-guard') for f in ('model.quant.onnx', 'tokenizer.json', 'config.json')]" \
+    && chmod -R a+rX /models/prompt-guard
+
 COPY app ./app
 
 RUN groupadd -g 10002 roastlock \

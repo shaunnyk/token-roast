@@ -7,6 +7,7 @@ export interface RoastLockScanRequest {
   min_similarity: number;
   table_slug: string;
   skip_pii?: boolean;
+  skip_ml?: boolean;
 }
 
 export interface RoastLockScanResponse {

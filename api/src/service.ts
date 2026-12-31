@@ -846,6 +846,7 @@ export class TokenRoastService {
               min_similarity: 0,
               table_slug: table.slug,
               skip_pii: true,
+              skip_ml: true,
             });
             if (!splitScan.allowed && ["SECRET", "INJECTION", "CIPHER"].includes(splitScan.category)) {
               scanResult = {
@@ -890,12 +891,23 @@ export class TokenRoastService {
           CIPHER: "CIPHER_REJECTED",
           OFF_TOPIC: "OFF_TOPIC",
         };
+        const blockCardUrl = `${this.config.publicBaseUrl}/v1/roastlock/block-card.svg?category=${encodeURIComponent(scanResult.category)}&rule=${encodeURIComponent(scanResult.rule)}&table=${encodeURIComponent(table.slug)}&ms=${encodeURIComponent(String(scanResult.latency_ms))}`;
         throw new DomainError(
           422,
           codeMap[scanResult.category] ?? "ROASTLOCK_BLOCKED",
           `Blocked by RoastLock (${scanResult.category}: ${scanResult.rule}).`,
           scanResult.hint ?? undefined,
-          { "X-RoastLock-Status": `BLOCKED:${scanResult.category}` },
+          {
+            "X-RoastLock-Status": `BLOCKED:${scanResult.category}`,
+            "X-RoastLock-Rule": scanResult.rule,
+            "X-RoastLock-Latency-Ms": String(scanResult.latency_ms),
+          },
+          {
+            block_category: scanResult.category,
+            rule_triggered: scanResult.rule,
+            latency_ms: scanResult.latency_ms,
+            block_card_url: blockCardUrl,
+          },
         );
       }
 
@@ -1234,5 +1246,129 @@ export class TokenRoastService {
 
     this.overviewCache = { data, expiresAt: now + OVERVIEW_CACHE_TTL_MS };
     return data;
+  }
+
+  /** Standalone RoastLock Firewall API (POST /v1/scan) bundled with $49/mo Team Backroom keys. Zero persistence. */
+  async scanExternal(
+    input: {
+      text?: unknown;
+      extra_fields?: unknown;
+      recent_turns?: unknown;
+      seal?: unknown;
+      mode?: unknown;
+    },
+    actor: RequestActor,
+  ) {
+    const ws = await this.resolveWorkspaceByKey(actor.backroomKey);
+    if (!ws) {
+      throw new DomainError(
+        403,
+        "BACKROOM_ACCESS_DENIED",
+        "Valid X-Backroom-Key required for POST /v1/scan (included with Team Backrooms at $49/mo).",
+      );
+    }
+
+    const wsGate = this.rateLimiter.checkWindowLimit("scan_api", ws.id, 120, 60_000);
+    if (!wsGate.allowed) {
+      throw new DomainError(
+        429,
+        "RATE_LIMIT_EXCEEDED",
+        "Workspace scan limit exceeded (120 scans/min).",
+        undefined,
+        { "Retry-After": String(wsGate.retryAfterSec) },
+      );
+    }
+
+    const text = typeof input.text === "string" ? input.text : "";
+    if (!text.trim()) {
+      throw new DomainError(400, "INVALID_SCAN_INPUT", "Field 'text' must be a non-empty string (1-4000 chars).");
+    }
+    if (text.length > 4000) {
+      throw new DomainError(400, "INVALID_SCAN_INPUT", "Field 'text' exceeds maximum length of 4000 characters.");
+    }
+
+    const extraFields = Array.isArray(input.extra_fields)
+      ? input.extra_fields
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .slice(0, 12)
+          .map((v) => v.slice(0, 500))
+      : [];
+
+    const recentTurns = Array.isArray(input.recent_turns)
+      ? input.recent_turns
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .slice(-8)
+          .map((v) => v.slice(0, 800))
+      : [];
+
+    const wantSeal = Boolean(input.seal);
+    const mode = input.mode === "egress" ? "egress" : "ingress";
+
+    let scanResult: RoastLockScanResponse;
+    try {
+      scanResult = await this.roastlock.scan({
+        body: text,
+        extra_fields: extraFields,
+        min_similarity: 0,
+        table_slug: `workspace:${ws.id}`,
+      });
+    } catch (err) {
+      if (err instanceof RoastLockBusyError) {
+        throw new DomainError(503, "ROASTLOCK_BUSY", "RoastLock scan queue busy; retry shortly.", undefined, {
+          "Retry-After": err.retryAfter,
+        });
+      }
+      throw new DomainError(503, "ROASTLOCK_UNAVAILABLE", "RoastLock service temporarily unavailable.");
+    }
+
+    if (scanResult.allowed && recentTurns.length > 0) {
+      const rawJoined = [...recentTurns, text].join("").slice(-6500);
+      const spaceJoined = [...recentTurns, text].join(" ").slice(-6500);
+      try {
+        const splitScan = await this.roastlock.scan({
+          body: `${rawJoined}\n${spaceJoined}`,
+          min_similarity: 0,
+          table_slug: `workspace:${ws.id}`,
+          skip_pii: true,
+          skip_ml: true,
+        });
+        if (!splitScan.allowed && ["SECRET", "INJECTION", "CIPHER"].includes(splitScan.category)) {
+          scanResult = {
+            ...splitScan,
+            rule: `SPLIT_${splitScan.rule}`,
+            hint: splitScan.hint ?? "Content combined with recent turns triggered RoastLock.",
+          };
+        }
+      } catch (err) {
+        if (err instanceof RoastLockBusyError) {
+          throw new DomainError(503, "ROASTLOCK_BUSY", "RoastLock scan queue busy; retry shortly.", undefined, {
+            "Retry-After": err.retryAfter,
+          });
+        }
+        throw new DomainError(503, "ROASTLOCK_UNAVAILABLE", "RoastLock service temporarily unavailable.");
+      }
+    }
+
+    const sanitized = scanResult.allowed ? (scanResult.sanitized_body ?? text) : null;
+    const sealObj = wantSeal && sanitized !== null ? createRoastSeal() : null;
+
+    return {
+      allowed: scanResult.allowed,
+      mode,
+      category: scanResult.category,
+      rule: scanResult.rule,
+      ...(scanResult.hint ? { hint: scanResult.hint } : {}),
+      sanitized_text: sanitized,
+      pii_redacted_cnt: scanResult.pii_redacted_cnt,
+      ...(sealObj && sanitized !== null
+        ? {
+            roast_seal_nonce: sealObj.nonce,
+            safety_notice: sealObj.safetyNotice,
+            sealed_text: sealObj.wrap(sanitized),
+          }
+        : {}),
+      latency_ms: scanResult.latency_ms,
+      zero_retention: true,
+    };
   }
 }
