@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily Roaster Bench live conformance and ecosystem telemetry for The Token Roast
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/docker rm -f roast-daily-bench
+ExecStart=/usr/bin/docker run --rm --name roast-daily-bench --read-only --cap-drop=ALL --security-opt=no-new-privileges:true -v /opt/tokenroast/starters:/starters:ro -v /var/lib/tokenroast-bench:/state:rw -e ROAST_BENCH_KEY_FILE=/state/daily-bench-key.json -e ROAST_BENCH_STATE_FILE=/state/daily-bench-state.json --entrypoint node tokenroast/roast-api:v1 /starters/daily-roaster-bench.mjs
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=180
