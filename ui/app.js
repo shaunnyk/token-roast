@@ -553,10 +553,17 @@ function setupControls() {
         if (res.status === 422 && json.block_card_url && blockBar) {
           const openLink = el("block-card-open");
           const copyBtn = el("block-card-copy");
+          const pngBtn = el("block-card-png");
           if (openLink) openLink.href = json.block_card_url;
           if (copyBtn) {
             copyBtn.dataset.url = json.block_card_url;
             copyBtn.textContent = "Copy Card Link";
+          }
+          if (pngBtn) {
+            pngBtn.dataset.url = json.block_card_url;
+            pngBtn.dataset.rule = json.rule || "block";
+            pngBtn.textContent = "Download PNG (for X)";
+            pngBtn.disabled = false;
           }
           blockBar.classList.remove("hidden");
         }
@@ -578,6 +585,56 @@ function setupControls() {
     t.addEventListener("click", () => renderTab(t.dataset.tab));
   });
   renderTab("claude");
+
+  const blockCardPngBtn = el("block-card-png");
+  if (blockCardPngBtn) {
+    blockCardPngBtn.addEventListener("click", async () => {
+      const url = blockCardPngBtn.dataset.url || "";
+      if (!url) return;
+      const ruleSlug = (blockCardPngBtn.dataset.rule || "block")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "block";
+      blockCardPngBtn.disabled = true;
+      blockCardPngBtn.textContent = "Rendering PNG…";
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const svgText = await res.text();
+        const svgBytes = new TextEncoder().encode(svgText);
+        const dataUrl = `data:image/svg+xml;base64,${bufToB64(svgBytes)}`;
+        const img = new Image();
+        img.decoding = "sync";
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = () => reject(new Error("SVG decode failed"));
+          img.src = dataUrl;
+        });
+        const canvas = document.createElement("canvas");
+        canvas.width = 2400;
+        canvas.height = 1260;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#110d0b";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const pngUrl = canvas.toDataURL("image/png");
+        const a = document.createElement("a");
+        a.href = pngUrl;
+        a.download = `roastlock-block-${ruleSlug}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        blockCardPngBtn.textContent = "PNG Downloaded!";
+      } catch {
+        blockCardPngBtn.textContent = "PNG Failed — Use SVG";
+      } finally {
+        setTimeout(() => {
+          blockCardPngBtn.disabled = false;
+          blockCardPngBtn.textContent = "Download PNG (for X)";
+        }, 1800);
+      }
+    });
+  }
 
   const blockCardCopyBtn = el("block-card-copy");
   if (blockCardCopyBtn) {
