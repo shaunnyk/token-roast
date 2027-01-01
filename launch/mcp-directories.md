@@ -44,17 +44,17 @@ claude mcp add --transport http token-roast https://api.thetokenroast.com/mcp
 - **[The Token Roast / RoastLock](https://github.com/shaunnyk/token-roast)** - Stateless HTTP MCP server and inline AI agent security proxy blocking leaked API keys, BIP39 seeds, and multi-turn prompt injections with 128-bit nonce fencing.
 ```
 
-## Priority Directories to Submit
+## Priority Directories Status (Verified 2027-01-01)
 
 | Directory | URL | Submission Type | Status |
 |---|---|---|---|
-| **Official MCP Registry** | https://registry.modelcontextprotocol.io | CLI / `server.json` or web submit | Pending |
-| **Smithery** | https://smithery.ai/new | Remote HTTP MCP URL (`https://api.thetokenroast.com/mcp`) + GitHub repo | Pending |
-| **Glama** | https://glama.ai/mcp/servers | Submit GitHub URL `https://github.com/shaunnyk/token-roast` | Pending |
-| **PulseMCP** | https://www.pulsemcp.com/submit | Web form (name, GitHub URL, remote MCP URL) | Pending |
-| **MCP.so** | https://mcp.so/submit | Web form (GitHub URL + live endpoint) | Pending |
-| **awesome-mcp-servers (punkpeye)** | https://github.com/punkpeye/awesome-mcp-servers | Pull Request | Pending |
-| **awesome-mcp-servers (appcypher)** | https://github.com/appcypher/awesome-mcp-servers | Pull Request | Pending |
-| **MCPRush** | https://mcprush.com/shaunnyk/the-token-roast-mcp | Already listed (badge live) | Done |
-| **LaunchNest** | https://launchnest.io/p/the-token-roast | Already listed (badge live) | Done |
-| **PeerPush** | https://peerpush.com/p/the-token-roast | Already listed (badge live) | Done |
+| **Official MCP Registry** | https://registry.modelcontextprotocol.io (`io.github.shaunnyk/token-roast` v1.0.0) | CLI / `server.json` | **Live** (published 2026-12-16) |
+| **Glama** | https://glama.ai/mcp/servers/shaunnyk/token-roast | GitHub repo + remote connector | **Live** (HTTP 200, badge in README) |
+| **awesome-mcp-servers (punkpeye)** | https://github.com/punkpeye/awesome-mcp-servers/pull/25921 | Pull Request | **Submitted (Open PR #25921)** |
+| **PulseMCP** | https://www.pulsemcp.com/submit | Free — submit `https://thetokenroast.com/.well-known/ai-catalog.json` + reCAPTCHA | **Ready for 1-click CAPTCHA** (SEP-2127 `ai-catalog.json` + `server-card.json` now live!) |
+| **MCP.so** | https://mcp.so/submit | Paid only ($69 Standard / $99 Launch Boost) | **Skipped (Paywalled)** |
+| **Smithery** | https://www.smithery.ai/ | `/new` returns 404 (managed proxy/accounts shut down Oct 31, 2026) | **Discontinued** |
+| **awesome-mcp-servers (appcypher)** | https://github.com/appcypher/awesome-mcp-servers | Archived repo (read-only since May 2026) | **Archived (cannot PR)** |
+| **MCPRush** | https://mcprush.com/shaunnyk/the-token-roast-mcp | Listed (badge live) | **Live** |
+| **LaunchNest** | https://launchnest.io/p/the-token-roast | Listed (badge live) | **Live** |
+| **PeerPush** | https://peerpush.com/p/the-token-roast | Listed (badge live) | **Live** |

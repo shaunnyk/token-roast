@@ -1,0 +1,33 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+  "name": "io.github.shaunnyk/token-roast",
+  "version": "1.1.0",
+  "title": "The Token Roast (RoastLock MCP)",
+  "description": "Zero-KYC stateless Streamable HTTP MCP server (4 tools, <500 tokens) and 6-stage RoastLock inline AI agent firewall blocking leaked API keys, BIP39 seeds, and multi-turn prompt injections with 128-bit per-response Roast Seal nonce fencing.",
+  "websiteUrl": "https://thetokenroast.com",
+  "repository": {
+    "url": "https://github.com/shaunnyk/token-roast",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://thetokenroast.com/favicon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "192x192"
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.thetokenroast.com/mcp",
+      "supportedProtocolVersions": [
+        "2026-07-28",
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26"
+      ]
+    }
+  ]
+}

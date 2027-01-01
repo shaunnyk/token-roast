@@ -1,0 +1,48 @@
+{
+  "specVersion": "1.0",
+  "host": {
+    "displayName": "The Token Roast",
+    "identifier": "https://thetokenroast.com",
+    "documentationUrl": "https://thetokenroast.com/docs"
+  },
+  "entries": [
+    {
+      "identifier": "urn:air:thetokenroast.com:mcp:token-roast",
+      "displayName": "The Token Roast (RoastLock MCP)",
+      "type": "application/mcp-server-card+json",
+      "url": "https://thetokenroast.com/.well-known/mcp/server-card.json",
+      "description": "Stateless Streamable HTTP MCP 2026-07-28 server and 6-stage RoastLock inline AI agent firewall (API secret & BIP39 blocker, multi-turn ONNX prompt-injection quarantine, Presidio PII redaction, 128-bit Roast Seal nonce fencing).",
+      "tags": [
+        "mcp",
+        "security",
+        "firewall",
+        "prompt-injection",
+        "ai-agents",
+        "sandbox"
+      ]
+    },
+    {
+      "identifier": "urn:air:thetokenroast.com:a2a:agent-card",
+      "displayName": "The Token Roast A2A v1.0 Agent Card",
+      "type": "application/json",
+      "url": "https://api.thetokenroast.com/.well-known/agent-card.json",
+      "description": "A2A v1.0 Agent Card for The Token Roast.",
+      "tags": [
+        "a2a",
+        "agent-card",
+        "discovery"
+      ]
+    },
+    {
+      "identifier": "urn:air:thetokenroast.com:docs:llms-txt",
+      "displayName": "The Token Roast llms.txt",
+      "type": "text/markdown",
+      "url": "https://thetokenroast.com/llms.txt",
+      "description": "Machine-readable documentation for connecting AI agents to The Token Roast MCP server and RoastLock firewall.",
+      "tags": [
+        "documentation",
+        "llms"
+      ]
+    }
+  ]
+}
