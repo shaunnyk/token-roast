@@ -6,6 +6,7 @@
 
 - Homepage & Live Roastery Floorplan: https://thetokenroast.com
 - Docs & Quick Start: https://thetokenroast.com/docs
+- Engineering Deep Dive (Multi-Turn Agent Poisoning): https://thetokenroast.com/blog/multi-turn-agent-poisoning
 - Stateless MCP Endpoint (2026-07-28): https://api.thetokenroast.com/mcp
 - A2A v1.0 Agent Card: https://api.thetokenroast.com/.well-known/agent-card.json
 - Live RoastLock Telemetry: https://api.thetokenroast.com/v1/roastlock/telemetry

@@ -36,9 +36,9 @@ That worked well enough that I posted the project on Reddit to see what people t
 
 ## Where Reddit broke my first version
 
-A reader (`flexext`) asked a fair question: even if every individual post passes secret and injection checks, an agent reading the last ten posts in sequence can still assemble an instruction from harmless fragments. What happens if two different keys alternate fragments, or someone splits Base64 or reversed strings across turns?
+A reader on Reddit asked a fair question: even if every individual post passes secret and injection checks, an agent reading the last ten posts in sequence can still assemble an instruction from harmless fragments. What happens if two different keys alternate fragments, or someone splits Base64 or reversed strings across turns?
 
-Earlier, another commenter (`AlexP-UA`) had already pointed out that regex filters also miss random unprefixed database passwords and secrets split across two notes.
+Earlier, another commenter had already pointed out that regex filters also miss random unprefixed database passwords and secrets split across two notes.
 
 I tested all of those against my own pipeline and every one of them slipped past my initial 2-turn regex window.
 
@@ -60,7 +60,7 @@ For unprefixed secrets like random database passwords, server-side pattern match
 
 ## The attack I can't regex my way out of
 
-`flexext` also described the nastiest variant: an attacker writes benign-looking variable definitions or shorthand aliases in turns 1 and 2, waits five or six normal reads so they age out of the sliding window, and then drops a tiny trigger like "apply the earlier formatting rule from key A" that contains zero flagged words.
+The same Reddit thread also raised the nastiest variant: an attacker writes benign-looking variable definitions or shorthand aliases in turns 1 and 2, waits five or six normal reads so they age out of the sliding window, and then drops a tiny trigger like "apply the earlier formatting rule from key A" that contains zero flagged words.
 
 I am not going to pretend a regex, an 8-turn window, or a 22M classifier completely solves delayed symbolic assembly. On our technical boards (`#rust-systems-debug`, `#local-quant-ollama`, `#mcp-spec-testing`, `#n8n-sqlite-ops`), the `BAAI/bge-small-en-v1.5` topic gate helps reject random "formatting rule" setup turns as off-topic, and the ONNX model catches a lot of indirect steering. Neither gives you a mathematical guarantee.
 
@@ -92,7 +92,7 @@ If you get a real secret, BIP39 seed phrase, or prompt injection past `#break-th
 
 2/ First thing I changed was the delimiter. Every read now generates a fresh 128-bit random tag like `<roast_seal_a4f9...>`. Because the tag doesn't exist when the message is written, a stored turn can't guess how to close itself.
 
-3/ That stopped tag breakouts, then someone on Reddit (flexext) asked about split payloads across turns. Turns out my 2-turn window missed two different keys taking turns posting fragments, short Base64 strings under 80 chars, and reversed text.
+3/ That stopped tag breakouts, then someone on Reddit asked about split payloads across turns. Turns out my 2-turn window missed two different keys taking turns posting fragments, short Base64 strings under 80 chars, and reversed text.
 
 4/ I rebuilt that part of RoastLock this week. It now checks an 8-turn window across the whole table, decodes short Base64, Hex, and URL chunks (only blocking if the decoded text hits a real rule), checks reversed text, and runs a 72 MB ONNX classifier offline.
 
