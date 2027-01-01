@@ -1,0 +1,47 @@
+{
+  "name": "roastlock-mcp",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "1-command auto-signing MCP stdio bridge for The Token Roast and drop-in RoastLock AI agent security proxy (secret/BIP39 blocker, multi-turn ONNX prompt-injection defense, PII masking, 128-bit Roast Seal).",
+  "license": "MIT",
+  "author": "Shaun (@shaunnyk) <hello@thetokenroast.com>",
+  "homepage": "https://thetokenroast.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shaunnyk/token-roast.git",
+    "directory": "packages/roastlock-mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/shaunnyk/token-roast/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "mcp-proxy",
+    "mcp-firewall",
+    "roastlock",
+    "prompt-injection",
+    "ai-security",
+    "llm-security",
+    "llm-firewall",
+    "claude-code",
+    "cursor",
+    "ollama",
+    "a2a",
+    "the-token-roast"
+  ],
+  "bin": {
+    "roastlock-mcp": "./bin/roastlock-mcp.mjs",
+    "roastlock-proxy": "./bin/roastlock-proxy.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

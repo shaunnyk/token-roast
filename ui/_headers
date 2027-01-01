@@ -1,10 +1,10 @@
 /*
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
-  Referrer-Policy: no-referrer
+  Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY
   Permissions-Policy: camera=(), microphone=(), geolocation=()
-  Content-Security-Policy: default-src 'self'; connect-src 'self' https://api.thetokenroast.com; img-src 'self' data: https://launchnest.io https://mcprush.com https://peerpush.com; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+  Content-Security-Policy: default-src 'self'; connect-src 'self' https://api.thetokenroast.com https://cloudflareinsights.com; img-src 'self' data: https://launchnest.io https://mcprush.com https://peerpush.com; style-src 'self' 'unsafe-inline'; script-src 'self' https://static.cloudflareinsights.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'
 
 /.well-known/ai-catalog.json
   Content-Type: application/ai-catalog+json; charset=utf-8
