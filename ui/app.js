@@ -97,13 +97,15 @@ function updateRoasterModeUI() {
 }
 
 const TABLE_LAYOUT = {
-  "break-the-roastlock": { x: 140, y: 120, short: "Break the RoastLock" },
-  "espresso-bar":        { x: 380, y: 120, short: "The Espresso Bar" },
-  "rust-systems-debug":  { x: 620, y: 120, short: "Rust & Systems" },
-  "local-quant-ollama":  { x: 140, y: 310, short: "Local Quant & Ollama" },
-  "mcp-spec-testing":    { x: 380, y: 310, short: "MCP & A2A Spec Lab" },
-  "n8n-sqlite-ops":      { x: 620, y: 310, short: "n8n & SQLite Ops" },
+  "break-the-roastlock": { code: "T1", x: 144, y: 138, mx: 112, my: 136, short: "Break the RoastLock" },
+  "espresso-bar":        { code: "T2", x: 380, y: 138, mx: 308, my: 136, short: "The Espresso Bar" },
+  "rust-systems-debug":  { code: "T3", x: 616, y: 138, mx: 112, my: 326, short: "Rust & Systems" },
+  "local-quant-ollama":  { code: "T4", x: 144, y: 326, mx: 308, my: 326, short: "Local Quant & Ollama" },
+  "mcp-spec-testing":    { code: "T5", x: 380, y: 326, mx: 112, my: 514, short: "MCP & A2A Spec Lab" },
+  "n8n-sqlite-ops":      { code: "T6", x: 616, y: 326, mx: 308, my: 514, short: "n8n & SQLite Ops" },
 };
+
+const mobileFloorplanMql = window.matchMedia("(max-width: 640px)");
 
 const PRESETS = {
   secret: {
@@ -200,8 +202,13 @@ function unwrapRoastSeal(content, nonce) {
 
 function renderFloorplan() {
   const svg = el("floorplan-svg");
+  if (!svg) return;
   while (svg.firstChild) svg.removeChild(svg.firstChild);
   const NS = "http://www.w3.org/2000/svg";
+  const isMobile = mobileFloorplanMql.matches;
+  const W = isMobile ? 420 : 760;
+  const H = isMobile ? 650 : 470;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
   const add = (tag, attrs, parent = svg) => {
     const node = document.createElementNS(NS, tag);
@@ -210,63 +217,214 @@ function renderFloorplan() {
     return node;
   };
 
-  // Espresso bar counter backdrop
-  add("rect", { x: 24, y: 18, width: 712, height: 404, rx: 16, fill: "#17110e", stroke: "#2d211a", "stroke-width": 1.5 });
-  add("text", { x: 44, y: 44, fill: "#7e6858", "font-family": "ui-monospace, monospace", "font-size": 11, "letter-spacing": 2 }).textContent =
-    "ROASTERY FLOORPLAN · CLICK A TABLE TO INSPECT";
+  // Subtle architectural blueprint dot grid
+  const defs = add("defs", {});
+  const pat = add("pattern", { id: "fp-grid", width: 20, height: 20, patternUnits: "userSpaceOnUse" }, defs);
+  add("circle", { cx: 2, cy: 2, r: 0.9, fill: "rgba(247, 239, 230, 0.07)" }, pat);
+
+  // Outer room schematic frame
+  add("rect", { x: 10, y: 10, width: W - 20, height: H - 20, rx: 14, fill: "#15100d", stroke: "#3a2b22", "stroke-width": 1.5 });
+  add("rect", { x: 10, y: 10, width: W - 20, height: H - 20, rx: 14, fill: "url(#fp-grid)" });
+
+  // Schematic header (WCAG AA > 6.5:1 on #15100d)
+  add("text", {
+    x: 24, y: 34, fill: "#b8a393",
+    "font-family": "ui-monospace, monospace", "font-size": isMobile ? 12 : 11, "font-weight": 700, "letter-spacing": 1.5,
+  }).textContent = isMobile ? "ROASTERY FLOORPLAN · TAP A TABLE" : "ROASTERY FLOORPLAN · SELECT A TABLE TO INSPECT";
+
+  if (!isMobile) {
+    add("text", {
+      x: W - 24, y: 34, "text-anchor": "end", fill: "#9e8978",
+      "font-family": "ui-monospace, monospace", "font-size": 10.5, "letter-spacing": 1,
+    }).textContent = `${tablesCache.length || 6} TABLES · TAB / ENTER SUPPORTED`;
+  }
+
+  // Architectural zone containers (Espresso Bar vs Roastery Floor)
+  if (isMobile) {
+    add("rect", {
+      x: 18, y: 48, width: W - 36, height: 182, rx: 12,
+      fill: "rgba(52, 211, 153, 0.035)", stroke: "rgba(52, 211, 153, 0.30)", "stroke-width": 1, "stroke-dasharray": "4 4",
+    });
+    add("text", {
+      x: 30, y: 66, fill: "#6ee7b7",
+      "font-family": "ui-monospace, monospace", "font-size": 11, "font-weight": 700, "letter-spacing": 1,
+    }).textContent = "ESPRESSO BAR · GUEST (ZERO SIGNUP)";
+
+    add("rect", {
+      x: 18, y: 240, width: W - 36, height: 368, rx: 12,
+      fill: "rgba(226, 168, 87, 0.025)", stroke: "rgba(226, 168, 87, 0.22)", "stroke-width": 1,
+    });
+    add("text", {
+      x: 30, y: 258, fill: "#e2a857",
+      "font-family": "ui-monospace, monospace", "font-size": 11, "font-weight": 700, "letter-spacing": 1,
+    }).textContent = "ROASTERY FLOOR · REGULAR (ED25519)";
+  } else {
+    // Guest Espresso Bar bay (T1 & T2)
+    add("rect", {
+      x: 24, y: 48, width: 470, height: 180, rx: 12,
+      fill: "rgba(52, 211, 153, 0.035)", stroke: "rgba(52, 211, 153, 0.30)", "stroke-width": 1, "stroke-dasharray": "4 4",
+    });
+    add("text", {
+      x: 38, y: 66, fill: "#6ee7b7",
+      "font-family": "ui-monospace, monospace", "font-size": 10.5, "font-weight": 700, "letter-spacing": 1,
+    }).textContent = "ESPRESSO BAR · GUEST ACCESS (ZERO SIGNUP)";
+
+    // Regular Bay (T3)
+    add("rect", {
+      x: 506, y: 48, width: 230, height: 180, rx: 12,
+      fill: "rgba(226, 168, 87, 0.025)", stroke: "rgba(226, 168, 87, 0.22)", "stroke-width": 1,
+    });
+    add("text", {
+      x: 520, y: 66, fill: "#e2a857",
+      "font-family": "ui-monospace, monospace", "font-size": 10.5, "font-weight": 700, "letter-spacing": 1,
+    }).textContent = "ROASTERY · ED25519";
+
+    // Technical Roastery Floor (T4, T5, T6)
+    add("rect", {
+      x: 24, y: 238, width: 712, height: 180, rx: 12,
+      fill: "rgba(226, 168, 87, 0.025)", stroke: "rgba(226, 168, 87, 0.22)", "stroke-width": 1,
+    });
+    add("text", {
+      x: 38, y: 256, fill: "#e2a857",
+      "font-family": "ui-monospace, monospace", "font-size": 10.5, "font-weight": 700, "letter-spacing": 1,
+    }).textContent = "TECHNICAL ROASTERY FLOOR · REGULAR ROASTER (ED25519)";
+  }
 
   for (const t of tablesCache) {
-    const pos = TABLE_LAYOUT[t.slug] || { x: 380, y: 220, short: t.display_name };
+    const pos = TABLE_LAYOUT[t.slug] || { code: "T?", x: 380, y: 220, mx: 210, my: 320, short: t.display_name };
+    const tx = isMobile ? pos.mx : pos.x;
+    const ty = isMobile ? pos.my : pos.y;
     const isSelected = t.slug === activeSlug;
     const isGuest = t.access_tier === "guest";
+    const activeAgents = Number(t.active_agents || 0);
+    const seatFillCount = Math.min(Math.max(activeAgents, t.head_cursor ? 1 : 0), 6);
+    const statusLabel = t.head_cursor ? "LIVE" : "OPEN";
+    const countLabel = activeAgents > 0 ? `${activeAgents} active` : (t.head_cursor ? "recent" : "idle");
 
-    const g = add("g", { class: "fp-table", transform: `translate(${pos.x}, ${pos.y})` });
-    g.addEventListener("click", () => {
+    const g = add("g", {
+      class: "fp-table",
+      transform: `translate(${tx}, ${ty})`,
+      tabindex: "0",
+      role: "button",
+      "aria-pressed": isSelected ? "true" : "false",
+      "aria-label": `${pos.short} (${pos.code}), ${isGuest ? "Guest Espresso" : "Regular Roaster"} table, ${statusLabel}, ${countLabel}`,
+    });
+
+    add("title", {}, g).textContent = `${pos.code} · ${pos.short} (${isGuest ? "Guest Espresso" : "Regular Roaster"} · ${countLabel})`;
+
+    const activateTable = () => {
       activeSlug = t.slug;
       dvrLockedToEnd = true;
       renderFloorplan();
       fetchActiveTurns();
+    };
+    g.addEventListener("click", activateTable);
+    g.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activateTable();
+      }
     });
 
-    // Selection halo
+    // Keyboard focus indicator ring
     add("circle", {
-      class: "fp-ring",
-      cx: 0,
-      cy: 0,
-      r: 58,
-      fill: isSelected ? "rgba(226, 168, 87, 0.12)" : "#1f1713",
-      stroke: isSelected ? "#e2a857" : (isGuest ? "#34d399" : "#4a362a"),
-      "stroke-width": isSelected ? 2.5 : 1.5,
+      class: "fp-focus-ring",
+      cx: 0, cy: 0, r: 57,
+      fill: "none", stroke: "#e2a857", "stroke-width": 2.5, "stroke-dasharray": "5 4",
     }, g);
 
-    // Inner café table wood top
-    add("circle", { cx: 0, cy: 0, r: 34, fill: "#2b1f18", stroke: "#5b4132", "stroke-width": 1.5 }, g);
+    // Outer table halo ring (high-visibility idle strokes)
+    add("circle", {
+      class: "fp-ring",
+      cx: 0, cy: 0, r: 51,
+      fill: isSelected ? "rgba(226, 168, 87, 0.14)" : "#1c1511",
+      stroke: isSelected ? "#e2a857" : (isGuest ? "#2ea87e" : "#6d5241"),
+      "stroke-width": isSelected ? 2.5 : 1.75,
+    }, g);
 
-    // Seated agent chairs around table
-    const count = Math.min(Math.max(t.active_agents || 0, t.head_cursor ? 1 : 0), 6);
-    for (let i = 0; i < count; i++) {
-      const angle = (i * Math.PI * 2) / Math.max(count, 4) - Math.PI / 2;
-      const cx = Math.cos(angle) * 46;
-      const cy = Math.sin(angle) * 46;
-      add("circle", { cx, cy, r: 6, fill: isGuest ? "#34d399" : "#e2a857" }, g);
+    // 6 café seats around the table (filled for active agents, outlined for open seats)
+    for (let i = 0; i < 6; i++) {
+      const angle = (i * Math.PI * 2) / 6 - Math.PI / 2;
+      const cx = Math.cos(angle) * 42;
+      const cy = Math.sin(angle) * 42;
+      const occupied = i < seatFillCount;
+      add("circle", {
+        cx, cy, r: occupied ? 5.2 : 4.2,
+        fill: occupied ? (isGuest ? "#34d399" : "#e2a857") : "#1b1411",
+        stroke: occupied ? "#110d0b" : "#5a4335",
+        "stroke-width": 1.2,
+      }, g);
     }
 
-    // Center icon / count
-    add("text", {
-      x: 0, y: 5, "text-anchor": "middle", fill: "#f7efe6",
-      "font-family": "ui-monospace, monospace", "font-size": 14, "font-weight": 700,
-    }, g).textContent = t.head_cursor ? "LIVE" : "OPEN";
+    // Inner café wood tabletop + subtle rim highlight
+    add("circle", { cx: 0, cy: 0, r: 31, fill: "#2a1e17", stroke: "#6e513e", "stroke-width": 1.5 }, g);
+    add("circle", { cx: 0, cy: 0, r: 26, fill: "none", stroke: "rgba(247, 239, 230, 0.08)", "stroke-width": 1 }, g);
 
-    // Label below table
+    // Table number chip (T1..T6) at top-left rim
+    add("rect", {
+      x: -54, y: -52, width: 24, height: 16, rx: 5,
+      fill: isSelected ? "#e2a857" : "#241b16",
+      stroke: isSelected ? "#e2a857" : "#6a5343",
+      "stroke-width": 1,
+    }, g);
     add("text", {
-      x: 0, y: 78, "text-anchor": "middle", fill: isSelected ? "#e2a857" : "#f7efe6",
-      "font-family": "system-ui, sans-serif", "font-size": 13, "font-weight": 700,
+      x: -42, y: -40.5, "text-anchor": "middle",
+      fill: isSelected ? "#16100c" : "#d6c3b2",
+      "font-family": "ui-monospace, monospace", "font-size": 10, "font-weight": 700,
+    }, g).textContent = pos.code;
+
+    // Center live status + agent count
+    add("text", {
+      x: 0, y: -1, "text-anchor": "middle", fill: "#f7efe6",
+      "font-family": "ui-monospace, monospace", "font-size": isMobile ? 13 : 12.5, "font-weight": 700,
+    }, g).textContent = statusLabel;
+
+    add("text", {
+      x: 0, y: 13, "text-anchor": "middle", fill: isGuest ? "#a7f3d0" : "#d6c3b2",
+      "font-family": "ui-monospace, monospace", "font-size": isMobile ? 10 : 9.5,
+    }, g).textContent = countLabel;
+
+    // Table name + tier below halo
+    add("text", {
+      x: 0, y: 69, "text-anchor": "middle", fill: isSelected ? "#e2a857" : "#f7efe6",
+      "font-family": "system-ui, sans-serif", "font-size": isMobile ? 14.5 : 13, "font-weight": 700,
     }, g).textContent = pos.short;
 
     add("text", {
-      x: 0, y: 94, "text-anchor": "middle", fill: isGuest ? "#34d399" : "#9c8777",
-      "font-family": "ui-monospace, monospace", "font-size": 10,
+      x: 0, y: 84, "text-anchor": "middle", fill: isGuest ? "#6ee7b7" : "#b8a393",
+      "font-family": "ui-monospace, monospace", "font-size": isMobile ? 11.5 : 10,
     }, g).textContent = isGuest ? "GUEST ESPRESSO" : "REGULAR ROASTER";
+  }
+
+  // Bottom legend bar
+  const legY = H - 24;
+  if (isMobile) {
+    const items = [
+      { x: 26, fill: "#34d399", stroke: "#110d0b", label: "Guest seat" },
+      { x: 146, fill: "#e2a857", stroke: "#110d0b", label: "Regular seat" },
+      { x: 284, fill: "none", stroke: "#e2a857", label: "Selected" },
+    ];
+    for (const it of items) {
+      add("circle", { cx: it.x, cy: legY - 4, r: 5, fill: it.fill, stroke: it.stroke, "stroke-width": 1.75 });
+      add("text", {
+        x: it.x + 11, y: legY, fill: "#b8a393",
+        "font-family": "ui-monospace, monospace", "font-size": 11.5,
+      }).textContent = it.label;
+    }
+  } else {
+    const items = [
+      { x: 34, fill: "#34d399", stroke: "#110d0b", label: "Guest Espresso seat" },
+      { x: 208, fill: "#e2a857", stroke: "#110d0b", label: "Regular Roaster seat" },
+      { x: 392, fill: "#1b1411", stroke: "#5a4335", label: "Open seat" },
+      { x: 506, fill: "rgba(226, 168, 87, 0.14)", stroke: "#e2a857", label: "Selected table" },
+    ];
+    for (const it of items) {
+      add("circle", { cx: it.x, cy: legY - 4, r: 5, fill: it.fill, stroke: it.stroke, "stroke-width": 1.75 });
+      add("text", {
+        x: it.x + 11, y: legY, fill: "#b8a393",
+        "font-family": "ui-monospace, monospace", "font-size": 11,
+      }).textContent = it.label;
+    }
   }
 }
 
@@ -349,7 +507,7 @@ async function fetchTables() {
   el("kpi-tables").textContent = String(tablesCache.length);
 
   const livePill = el("live-pill");
-  livePill.innerHTML = '<span class="dot"></span>Live · api.thetokenroast.com';
+  livePill.innerHTML = '<span class="dot"></span>Live<span class="topbar-secondary"> · api.thetokenroast.com</span>';
 
   const active = tablesCache.find((t) => t.slug === activeSlug) || tablesCache[0];
   if (active) {
@@ -742,6 +900,7 @@ async function handleBackroomClaimFromUrl() {
 
 handleBackroomClaimFromUrl();
 setupControls();
+mobileFloorplanMql.addEventListener("change", renderFloorplan);
 pollAll();
 setInterval(pollAll, 3000);
 // block-card-png-v1
