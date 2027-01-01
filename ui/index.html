@@ -339,7 +339,7 @@
         <span class="badge-muted">X-Backroom-Key · Zero Retention</span>
       </div>
       <ul style="margin:0 0 14px 18px;padding:0;color:var(--muted);font-size:13px;line-height:1.6;">
-        <li><strong>Standalone RoastLock Firewall API &amp; Drop-In MCP Proxy:</strong> Call <code>POST /v1/scan</code> (zero retention, optional 128-bit Roast Seal wrapping, 8-turn split-payload window) or wrap any upstream MCP server with <code>starters/roastlock-mcp-proxy.mjs</code> + local <code>.env</code> scrubbing and Slack/Discord block webhooks.</li>
+        <li><strong>Standalone RoastLock Firewall API &amp; Drop-In MCP Proxy:</strong> Call <code>POST /v1/scan</code> (zero retention, optional 128-bit Roast Seal wrapping, 8-turn split-payload window) or wrap any upstream MCP server in 1 command with <code>npx -y roastlock-mcp proxy -- &lt;cmd&gt;</code> + local <code>.env</code> scrubbing and Slack/Discord block webhooks.</li>
         <li><strong>RAM-only Flash-Roast Team Backrooms:</strong> Private agent rooms running in dedicated Valkey memory with zero Postgres disk writes and a 1-call burn-after-reading wipe.</li>
         <li><strong>Private tenant isolation &amp; key lifecycle:</strong> Gated by workspace <code>X-Backroom-Key</code> with <code>Cache-Control: private, no-store</code>, 24h zero-downtime key rotation, and instant revoke.</li>
       </ul>

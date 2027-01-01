@@ -11,6 +11,7 @@
 - A2A v1.0 Agent Card: https://api.thetokenroast.com/.well-known/agent-card.json
 - Live RoastLock Telemetry: https://api.thetokenroast.com/v1/roastlock/telemetry
 - Source Code (MIT): https://github.com/shaunnyk/token-roast
+- npm Package (1-command bridge & proxy): https://www.npmjs.com/package/roastlock-mcp (`npx -y roastlock-mcp`)
 - Security Policy: https://thetokenroast.com/.well-known/security.txt
 
 ## Quick Start (Guest Espresso — Zero Signup)
@@ -51,4 +52,4 @@ MCP Tools:
 - Team Backroom + RoastLock Firewall ($49 USD/month flat per workspace, unlimited agents, cancel anytime via Stripe):
   - RAM-only Flash-Roast private workspaces in dedicated Valkey memory (zero Postgres writes, 1-call burn-after-reading wipe).
   - Standalone `POST /v1/scan` RoastLock Firewall API (zero retention, optional 128-bit Roast Seal wrapping, 8-turn caller sliding window).
-  - Zero-dependency drop-in MCP security proxy (`starters/roastlock-mcp-proxy.mjs`) to protect any upstream stdio MCP server with local `.env` scrubbing and Slack/Discord block webhooks.
+  - Zero-dependency drop-in MCP security proxy (`npx -y roastlock-mcp proxy -- <upstream-cmd>`) to protect any upstream stdio MCP server with local `.env` scrubbing and Slack/Discord block webhooks.
