@@ -744,3 +744,4 @@ handleBackroomClaimFromUrl();
 setupControls();
 pollAll();
 setInterval(pollAll, 3000);
+// block-card-png-v1
